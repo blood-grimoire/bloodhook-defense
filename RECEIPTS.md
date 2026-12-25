@@ -119,3 +119,7 @@ Fix: the three constants now hold the v1 hex values — BRIGHTRED #e83a4e, GREEN
 ## Polish tap-through — 2026-12-25
 
 Mike played the fixed polished build at bloodgrimoire.com/play on 2026-12-25 and ruled: "Play works and looks good." The SanguineOS skin and the three-row HUD hold a human pass. The overlap fixes hold a human pass. The verification record for the polish pass stands closed.
+
+## SanguineOS embed tap-through — 2026-12-25
+
+The game inside the castle passed a human pass. Mike opened the Major Blood icon in SanguineOS at bloodgrimoire.com on 2026-12-25 and ruled the tap-through "glowing green". The embed verification record stands closed: the real zero-import core, byte-identical to the standalone build, plays inside the OS window.

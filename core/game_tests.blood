@@ -223,6 +223,46 @@ test "a computer gunner survives three waves and buys upgrades" {
     assert g.total_spent > 0
 }
 
+test "spawn separation: a hook enters only into clear water at the gate" {
+    let g = fresh_wave(77)
+    g.hooks.clear()
+    // Both lanes blocked at the gate by hooks hovering high (speed 0).
+    g.hooks.push(Hook { lane: 0, x: LANE_LEFT, y: 2.0, kind: KIND_GREEN, junk: false, amount: 50, hp: 1.0, full_hp: 1.0, speed: 0.0, sway: 0.0, dead: false })
+    g.hooks.push(Hook { lane: 1, x: LANE_RIGHT, y: 2.0, kind: KIND_GREEN, junk: false, amount: 50, hp: 1.0, full_hp: 1.0, speed: 0.0, sway: 0.0, dead: false })
+    let queued = g.to_spawn
+    let i: u64 = 0
+    while i < 120 {
+        g.update(1.0 / 60.0)
+        i = i + 1
+    }
+    // Two seconds of spawn ticks against a blocked gate: nothing entered,
+    // and the queue kept every hook. A held spawn is delayed, never dropped.
+    assert g.spawned == 0
+    assert g.to_spawn == queued
+    assert g.hooks.len() == 2
+    // Drop the blockers down the field. The gate clears.
+    g.hooks.clear()
+    g.hooks.push(Hook { lane: 0, x: LANE_LEFT, y: 20.0, kind: KIND_GREEN, junk: false, amount: 50, hp: 1.0, full_hp: 1.0, speed: 0.0, sway: 0.0, dead: false })
+    g.hooks.push(Hook { lane: 1, x: LANE_RIGHT, y: 20.0, kind: KIND_GREEN, junk: false, amount: 50, hp: 1.0, full_hp: 1.0, speed: 0.0, sway: 0.0, dead: false })
+    let j: u64 = 0
+    while g.spawned == 0 && j < 600 {
+        g.update(1.0 / 60.0)
+        j = j + 1
+    }
+    assert g.spawned == 1
+    // The fresh hook rides above the field. The hook ahead of it in its lane
+    // stands at least the minimum separation below.
+    for h in g.hooks {
+        if h.y < 0.0 {
+            for o in g.hooks {
+                if o.lane == h.lane && o.y > 0.0 {
+                    assert o.y - h.y >= 9.9
+                }
+            }
+        }
+    }
+}
+
 test "the whale leaks heavy and the base can fall" {
     let g = fresh_wave(9)
     g.to_spawn = 0

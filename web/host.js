@@ -15,7 +15,13 @@ const $ = (id) => document.getElementById(id);
 const canvas = $("view");
 const ctx = canvas.getContext("2d");
 const FRAME = 376;
-const HUD = 12; // virtual units of HUD above the field; field y + HUD = virtual y
+const HUD = 13; // virtual units of HUD above the field; field y + HUD = virtual y
+const VH = 113; // total virtual height: HUD + the 100-unit field
+// The SanguineOS palette and type: oxblood, cardinal, gunmetal, gold, cream.
+const GOLD = "#c9a86a", CREAM = "#f5f0e6", CARDINAL = "#c1272d", BRIGHTRED = BRIGHTRED;
+const GREEN = GREEN, AMBER = AMBER, MUTED = "#9b8f8b", PANEL = "#191c20";
+const MONO = 'Consolas, "Courier New", monospace';
+const SERIF = 'Georgia, "Times New Roman", serif';
 let X = null, H = 0n, bufPtr = 0, frame = new Float32Array(FRAME);
 let aimX = 50, aimY = 30, firing = false, paused = false;
 let kbdAim = false, kbdX = 50, kbdY = 30;
@@ -109,7 +115,7 @@ function beep(id) {
 }
 
 // ---- geometry -----------------------------------------------------------------
-const S = () => canvas.width / 100; // px per virtual unit; canvas is 100 x 112 units
+const S = () => canvas.width / 100; // px per virtual unit; canvas is 100 x 113 units
 const px = (x) => x * S();
 const vy = (y) => (y + HUD) * S(); // core y -> canvas px
 
@@ -126,20 +132,42 @@ function wrapText(text, x, y, maxW, lh) {
 }
 
 // ---- drawing ------------------------------------------------------------------
+// A beveled gunmetal box: light edge top-left, dark edge bottom-right,
+// in the SanguineOS window manner.
+function bevel(x, y, w, h, fill) {
+  ctx.fillStyle = fill; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = "rgba(230, 225, 210, 0.20)"; ctx.fillRect(x, y, w, Math.max(1, S() * 0.22)); ctx.fillRect(x, y, Math.max(1, S() * 0.22), h);
+  ctx.fillStyle = "rgba(0, 0, 0, 0.5)"; ctx.fillRect(x, y + h - Math.max(1, S() * 0.22), w, Math.max(1, S() * 0.22)); ctx.fillRect(x + w - Math.max(1, S() * 0.22), y, Math.max(1, S() * 0.22), h);
+}
+
+// Scanline veil over the field, pre-rendered once: the retro tube feel.
+let scanPat = null;
+function scanlines() {
+  if (!scanPat) {
+    const c = document.createElement("canvas"); c.width = 1; c.height = 4;
+    const g = c.getContext("2d");
+    g.fillStyle = "rgba(0,0,0,0.13)"; g.fillRect(0, 3, 1, 1);
+    scanPat = ctx.createPattern(c, "repeat");
+  }
+  ctx.fillStyle = scanPat; ctx.fillRect(0, HUD * S(), canvas.width, canvas.height - HUD * S());
+}
+
 function draw(now) {
   const f = frame, phase = f[0];
   const w = canvas.width, h = canvas.height;
   ctx.save();
   if (shake > 0) { ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake); shake *= 0.85; if (shake < 0.4) shake = 0; }
-  // water
+  // deep water over oxblood
   const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, "#160a10"); grad.addColorStop(1, "#0a0d16");
+  grad.addColorStop(0, "#20060c"); grad.addColorStop(0.55, "#12060a"); grad.addColorStop(1, "#0a0d16");
   ctx.fillStyle = grad; ctx.fillRect(-10, -10, w + 20, h + 20);
-  // lanes
+  // lanes: oxblood water with a gunmetal rim and a gold dash spine
   for (const lx of [30, 70]) {
-    ctx.fillStyle = "rgba(70, 20, 32, 0.35)";
+    ctx.fillStyle = "rgba(139, 18, 32, 0.30)";
     ctx.beginPath(); ctx.roundRect(px(lx - 10), vy(-6), px(20), vy(102) - vy(-6), px(4)); ctx.fill();
-    ctx.strokeStyle = "rgba(190, 60, 80, 0.25)"; ctx.lineWidth = Math.max(1, S() * 0.25);
+    ctx.strokeStyle = "rgba(60, 65, 73, 0.9)"; ctx.lineWidth = Math.max(1, S() * 0.3);
+    ctx.beginPath(); ctx.roundRect(px(lx - 10), vy(-6), px(20), vy(102) - vy(-6), px(4)); ctx.stroke();
+    ctx.strokeStyle = "rgba(201, 168, 106, 0.30)"; ctx.lineWidth = Math.max(1, S() * 0.22);
     ctx.setLineDash([S() * 1.6, S() * 2.2]); ctx.lineDashOffset = (now / 40) % (S() * 3.8);
     ctx.beginPath(); ctx.moveTo(px(lx), vy(-6)); ctx.lineTo(px(lx), vy(100)); ctx.stroke();
     ctx.setLineDash([]);
@@ -148,58 +176,58 @@ function draw(now) {
   if (f[10] > 0) {
     ctx.fillStyle = "rgba(120, 60, 200, 0.10)";
     ctx.fillRect(0, vy(55), w, vy(94) - vy(55));
-    ctx.fillStyle = "rgba(170, 130, 255, 0.5)"; ctx.font = `${S() * 2.2}px system-ui`;
-    ctx.fillText("SLOW FIELD", px(2), vy(57));
+    ctx.fillStyle = "rgba(170, 130, 255, 0.55)"; ctx.font = `${S() * 2.1}px ${MONO}`;
+    ctx.fillText("SLOW FIELD", px(2), vy(57.5));
   }
-  // base dock
-  ctx.fillStyle = "#2c2f36"; ctx.fillRect(0, vy(94), w, h - vy(94));
-  ctx.fillStyle = "#c9a227"; ctx.fillRect(0, vy(94), w, Math.max(2, S() * 0.5));
-  ctx.fillStyle = "#9aa3ad"; ctx.font = `bold ${S() * 2.4}px system-ui`; ctx.textAlign = "center";
-  ctx.fillText("— THE BASE · DOCK THE GREEN · ROLL BACK THE RED —", w / 2, vy(98.6));
+  // base dock: a gunmetal plate. The slogan sits low in the plate, clear of
+  // the turret, which owns the plate's top-center.
+  bevel(0, vy(94), w, h - vy(94), "#2e3238");
+  ctx.fillStyle = GOLD; ctx.fillRect(0, vy(94), w, Math.max(2, S() * 0.45));
+  ctx.fillStyle = "#8d7f7c"; ctx.font = `${S() * 2.15}px ${MONO}`; ctx.textAlign = "center";
+  ctx.fillText("— THE BASE · DOCK THE GREEN · ROLL BACK THE RED —", w / 2, vy(106.5));
   ctx.textAlign = "left";
   // shots
-  ctx.fillStyle = "#ffd75e";
+  ctx.fillStyle = AMBER;
   const sn = Math.min(f[29], 48);
   for (let i = 0; i < sn; i++) {
     const sx = frame[280 + i * 2], sy = frame[281 + i * 2];
     ctx.beginPath(); ctx.arc(px(sx), vy(sy), Math.max(1.5, S() * 0.55), 0, 7); ctx.fill();
   }
-  // hooks
+  // hooks, then their amount labels on plates above them
   const hn = Math.min(f[31], 40);
+  const labels = [];
   for (let i = 0; i < hn; i++) {
     const o = 40 + i * 6;
     const hx = frame[o], hy = frame[o + 1], kind = frame[o + 2], amount = frame[o + 3], junk = frame[o + 4], hpf = frame[o + 5];
     const r = kind === 2 ? 6.5 : kind === 1 ? 3.6 : 3.2;
-    const col = kind === 0 ? "#37e08b" : kind === 2 ? "#ff2233" : "#e83a4e";
+    const col = kind === 0 ? GREEN : kind === 2 ? "#ff2233" : BRIGHTRED;
     ctx.save();
     ctx.shadowColor = col; ctx.shadowBlur = S() * 2.4;
-    ctx.fillStyle = kind === 0 ? "rgba(20, 90, 55, 0.9)" : "rgba(110, 18, 30, 0.9)";
+    ctx.fillStyle = kind === 0 ? "rgba(18, 74, 46, 0.92)" : "rgba(96, 14, 26, 0.92)";
     ctx.beginPath(); ctx.arc(px(hx), vy(hy), S() * r, 0, 7); ctx.fill();
     ctx.shadowBlur = 0;
     ctx.strokeStyle = col; ctx.lineWidth = Math.max(1.5, S() * 0.45);
     ctx.beginPath(); ctx.arc(px(hx), vy(hy), S() * r, 0, 7); ctx.stroke();
-    // the hook curve
-    ctx.beginPath(); ctx.arc(px(hx), vy(hy) - S() * r * 1.15, S() * r * 0.45, Math.PI * 0.9, Math.PI * 1.9); ctx.stroke();
+    // the hook curve, kept below the label plate
+    ctx.beginPath(); ctx.arc(px(hx), vy(hy) - S() * r * 1.02, S() * r * 0.38, Math.PI * 0.9, Math.PI * 1.9); ctx.stroke();
     ctx.restore();
     if (hpf < 1 && hpf > 0) {
-      ctx.strokeStyle = "#ffd75e"; ctx.lineWidth = Math.max(1.5, S() * 0.5);
+      ctx.strokeStyle = AMBER; ctx.lineWidth = Math.max(1.5, S() * 0.5);
       ctx.beginPath(); ctx.arc(px(hx), vy(hy), S() * (r + 1.1), -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * hpf); ctx.stroke();
     }
-    ctx.fillStyle = "#fff"; ctx.font = `bold ${S() * (kind === 2 ? 3.4 : 2.7)}px system-ui`;
-    ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    ctx.fillText(junk ? "ERR" : String(Math.round(amount)), px(hx), vy(hy));
-    ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
+    labels.push({ hx, hy, r, kind, text: junk ? "ERR" : String(Math.round(amount)), col });
   }
+  drawLabels(labels);
   // turret
   const tx = px(50), ty = vy(96);
   const ang = Math.atan2(vy(aimY) - ty, px(aimX) - tx);
   ctx.save(); ctx.translate(tx, ty); ctx.rotate(ang);
   ctx.fillStyle = "#3a3f47"; ctx.fillRect(0, -S() * 0.9, S() * 6.4, S() * 1.8);
   ctx.fillStyle = "#565d66"; ctx.fillRect(S() * 4.6, -S() * 0.55, S() * 2.2, S() * 1.1);
-  if (muzzle > 0) { ctx.fillStyle = "#ffd75e"; ctx.beginPath(); ctx.arc(S() * 7.4, 0, S() * (0.8 + muzzle * 0.25), 0, 7); ctx.fill(); muzzle--; }
+  if (muzzle > 0) { ctx.fillStyle = AMBER; ctx.beginPath(); ctx.arc(S() * 7.4, 0, S() * (0.8 + muzzle * 0.25), 0, 7); ctx.fill(); muzzle--; }
   ctx.restore();
   ctx.fillStyle = "#23262c"; ctx.beginPath(); ctx.arc(tx, ty, S() * 3.4, 0, 7); ctx.fill();
-  ctx.strokeStyle = "#c9a227"; ctx.lineWidth = Math.max(1.5, S() * 0.4); ctx.beginPath(); ctx.arc(tx, ty, S() * 3.4, 0, 7); ctx.stroke();
+  ctx.strokeStyle = GOLD; ctx.lineWidth = Math.max(1.5, S() * 0.4); ctx.beginPath(); ctx.arc(tx, ty, S() * 3.4, 0, 7); ctx.stroke();
   // aim sight
   if (phase === 1) {
     ctx.strokeStyle = "rgba(255, 215, 94, 0.65)"; ctx.lineWidth = Math.max(1, S() * 0.22);
@@ -209,75 +237,142 @@ function draw(now) {
     ctx.moveTo(px(aimX) + S() * 0.9, vy(aimY)); ctx.lineTo(px(aimX) + S() * 2.6, vy(aimY));
     ctx.stroke();
   }
+  scanlines();
   drawHud(now);
   if (phase === 0) drawTitle();
   else if (phase === 2) drawShop();
   else if (phase === 3) drawOver();
   if (paused && phase === 1) {
     ctx.fillStyle = "rgba(5, 4, 8, 0.72)"; ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = "#e8dcc0"; ctx.font = `bold ${S() * 6}px Georgia, serif`; ctx.textAlign = "center";
+    ctx.fillStyle = "#e8dcc0"; ctx.font = `bold ${S() * 6}px ${SERIF}`; ctx.textAlign = "center";
     ctx.fillText("PAUSED", w / 2, h / 2); ctx.textAlign = "left";
   }
   ctx.restore();
 }
 
+// Amount labels ride on dark plates above each hook. When two plates would
+// share space, the later one steps to the side of its hook, then below it.
+// A plate never shares a row with another plate.
+function drawLabels(labels) {
+  const placed = [];
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  for (const L of labels) {
+    const fs = L.kind === 2 ? 3.1 : 2.5;
+    ctx.font = `bold ${S() * fs}px ${MONO}`;
+    const tw = ctx.measureText(L.text).width / S();
+    const pw = tw + 2.2, ph = fs + 1.1;
+    const spots = [
+      { x: L.hx - pw / 2, y: L.hy - L.r - 3.6 - ph / 2 },          // above
+      { x: L.hx + L.r + 1.4, y: L.hy - ph / 2 },                    // right
+      { x: L.hx - L.r - 1.4 - pw, y: L.hy - ph / 2 },               // left
+      { x: L.hx - pw / 2, y: L.hy + L.r + 3.6 - ph / 2 },           // below
+    ];
+    let spot = spots[0];
+    for (const s of spots) {
+      const hit = placed.some(p => s.x < p.x + p.w + 0.7 && s.x + pw > p.x - 0.7 && s.y < p.y + p.h + 0.7 && s.y + ph > p.y - 0.7);
+      if (!hit) { spot = s; break; }
+    }
+    placed.push({ x: spot.x, y: spot.y, w: pw, h: ph });
+    bevel(px(spot.x), vy(spot.y), px(pw), ph * S(), "rgba(12, 7, 10, 0.88)");
+    ctx.strokeStyle = L.col; ctx.lineWidth = Math.max(1, S() * 0.22);
+    ctx.strokeRect(px(spot.x), vy(spot.y), px(pw), ph * S());
+    ctx.fillStyle = CREAM;
+    ctx.fillText(L.text, px(spot.x + pw / 2), vy(spot.y + ph / 2) + 1);
+  }
+  ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
+}
+
+
 function drawHud(now) {
   const f = frame;
-  ctx.fillStyle = "#10060b"; ctx.fillRect(0, 0, canvas.width, HUD * S());
-  ctx.fillStyle = "#c9a227"; ctx.fillRect(0, HUD * S() - Math.max(2, S() * 0.4), canvas.width, Math.max(2, S() * 0.4));
+  // the HUD is a gunmetal instrument panel with three clean rows:
+  // tallies, the base bar with the rule, and the run record. No row shares
+  // space with another, and every line is sized to the canvas.
+  bevel(0, 0, canvas.width, HUD * S(), PANEL);
+  ctx.fillStyle = GOLD; ctx.fillRect(0, HUD * S() - Math.max(2, S() * 0.4), canvas.width, Math.max(2, S() * 0.4));
   ctx.textBaseline = "alphabetic";
-  const y1 = S() * 4.6, y2 = S() * 9.8;
-  ctx.font = `bold ${S() * 3.4}px system-ui`;
-  ctx.fillStyle = "#f3e9d2";
+  // row 1: the tallies
+  const y1 = S() * 4.3;
+  ctx.font = `bold ${S() * 3.2}px ${MONO}`;
+  ctx.fillStyle = CREAM;
   ctx.fillText(`WAVE ${Math.max(f[1], 1)}`, px(2), y1);
-  ctx.fillStyle = "#37e08b"; ctx.fillText(`PAY ${Math.round(f[2])}`, px(24), y1);
-  ctx.fillStyle = "#ffd75e"; ctx.fillText(`SCORE ${Math.round(f[3])}`, px(48), y1);
-  ctx.fillStyle = f[6] > 0 ? "#e83a4e" : "#8b93a0"; ctx.fillText(`DEMERITS ${Math.round(f[6])}`, px(74), y1);
-  // base health bar
-  ctx.fillStyle = "#3a2027"; ctx.fillRect(px(2), S() * 6.4, px(46), S() * 2.4);
+  ctx.fillStyle = GREEN; ctx.fillText(`PAY ${Math.round(f[2])}`, px(23), y1);
+  ctx.fillStyle = AMBER; ctx.fillText(`SCORE ${Math.round(f[3])}`, px(45), y1);
+  ctx.fillStyle = f[6] > 0 ? BRIGHTRED : MUTED; ctx.textAlign = "right";
+  ctx.fillText(`DEMERITS ${Math.round(f[6])}`, px(98), y1);
+  ctx.textAlign = "left";
+  // row 2: the base bar, its number, and the rule — the rule owns the middle
+  const by = S() * 6.6, bh = S() * 2.3;
+  ctx.fillStyle = "#3a2027"; ctx.fillRect(px(2), by, px(29), bh);
   const frac = Math.max(f[4], 0) / Math.max(f[5], 1);
-  ctx.fillStyle = frac > 0.5 ? "#37e08b" : frac > 0.25 ? "#ffd75e" : "#e83a4e";
-  ctx.fillRect(px(2), S() * 6.4, px(46) * frac, S() * 2.4);
-  ctx.fillStyle = "#f3e9d2"; ctx.font = `bold ${S() * 2.6}px system-ui`;
-  ctx.fillText(`BASE ${Math.ceil(Math.max(f[4], 0))}`, px(50), y2 - S() * 1.4);
-  ctx.fillStyle = "#8b93a0";
-  ctx.fillText(`dock ≤ ${Math.round(f[7])} pays · over ${Math.round(f[7])} rolls back`, px(2), y2);
-  ctx.fillText(`docked ${Math.round(f[18])} · down ${Math.round(f[20])} · leaked ${Math.round(f[21])}`, px(64), y2 - S() * 1.4);
-  // the Major's line
-  if (quip && now < quipUntil) {
-    ctx.fillStyle = "#ffd75e"; ctx.font = `italic ${S() * 2.7}px Georgia, serif`;
-    wrapText(`MAJOR BLOOD: “${quip}”`, px(2), vy(2.5), px(96), S() * 3.4);
+  ctx.fillStyle = frac > 0.5 ? GREEN : frac > 0.25 ? AMBER : BRIGHTRED;
+  ctx.fillRect(px(2), by, px(29) * frac, bh);
+  ctx.strokeStyle = "rgba(0,0,0,0.55)"; ctx.lineWidth = 1; ctx.strokeRect(px(2), by, px(29), bh);
+  ctx.fillStyle = CREAM; ctx.font = `bold ${S() * 2.5}px ${MONO}`;
+  ctx.fillText(`BASE ${Math.ceil(Math.max(f[4], 0))}`, px(33), by + bh - S() * 0.35);
+  ctx.fillStyle = MUTED; ctx.font = `${S() * 2.05}px ${MONO}`;
+  ctx.fillText(`dock ≤ ${Math.round(f[7])} pays · over ${Math.round(f[7])} rolls back`, px(49), by + bh - S() * 0.35);
+  // row 3: the run record, left; the inbound count, right
+  const y3 = S() * 11.9;
+  ctx.fillStyle = MUTED; ctx.font = `${S() * 2.3}px ${MONO}`;
+  ctx.fillText(`docked ${Math.round(f[18])} · down ${Math.round(f[20])} · leaked ${Math.round(f[21])} · greens shot ${Math.round(f[19])}`, px(2), y3);
+  ctx.fillStyle = GOLD; ctx.textAlign = "right";
+  ctx.fillText(`INBOUND ${Math.round(f[27] + f[31])}`, px(98), y3);
+  ctx.textAlign = "left";
+  // the Major's line rides on its own plate above the base, never in the HUD
+  if (quip && now < quipUntil && f[0] === 1) {
+    ctx.font = `italic ${S() * 2.6}px ${SERIF}`;
+    const text = `MAJOR BLOOD: “${quip}”`;
+    const words = text.split(" ");
+    const lines = []; let line = "";
+    for (const wd of words) {
+      const t = line ? line + " " + wd : wd;
+      if (ctx.measureText(t).width > px(90) && line) { lines.push(line); line = wd; } else line = t;
+    }
+    if (line) lines.push(line);
+    const shown = lines.slice(0, 2);
+    const ph = shown.length * S() * 3.3 + S() * 2.0;
+    const py = vy(93.5) - ph;
+    bevel(px(3), py, px(94), ph, "rgba(69, 10, 18, 0.92)");
+    ctx.strokeStyle = GOLD; ctx.lineWidth = Math.max(1, S() * 0.25); ctx.strokeRect(px(3), py, px(94), ph);
+    ctx.fillStyle = AMBER; ctx.textAlign = "center";
+    shown.forEach((ln, i) => ctx.fillText(ln, canvas.width / 2, py + S() * 3.1 + i * S() * 3.3));
+    ctx.textAlign = "left";
   }
 }
 
+
 function panel(y0, y1) {
-  ctx.fillStyle = "rgba(8, 5, 10, 0.88)";
-  ctx.beginPath(); ctx.roundRect(px(4), y0 * S(), px(92), (y1 - y0) * S(), px(2.5)); ctx.fill();
-  ctx.strokeStyle = "#c9a227"; ctx.lineWidth = Math.max(1.5, S() * 0.35); ctx.stroke();
+  bevel(px(4), y0 * S(), px(92), (y1 - y0) * S(), "rgba(25, 28, 32, 0.94)");
+  ctx.strokeStyle = GOLD; ctx.lineWidth = Math.max(1, S() * 0.28);
+  ctx.strokeRect(px(4.7), (y0 + 0.7) * S(), px(90.6), (y1 - y0 - 1.4) * S());
 }
+
 function drawCap(cx, cy, sc) {
   // the Major's peaked cap, drawn plain: band, crown, brim, gold trim
   ctx.save(); ctx.translate(px(cx), (cy + HUD) * S()); ctx.scale(S() * sc, S() * sc);
-  ctx.fillStyle = "#571e28";
+  ctx.fillStyle = "#8b1220";
   ctx.beginPath(); ctx.moveTo(-3.4, 0); ctx.quadraticCurveTo(0, -2.6, 3.4, 0); ctx.lineTo(3.0, 0.4); ctx.lineTo(-3.0, 0.4); ctx.closePath(); ctx.fill();
   ctx.fillStyle = "#23262c"; ctx.fillRect(-3.2, 0.4, 6.4, 0.9);
-  ctx.fillStyle = "#c9a227"; ctx.fillRect(-3.2, 0.28, 6.4, 0.22);
+  ctx.fillStyle = GOLD; ctx.fillRect(-3.2, 0.28, 6.4, 0.22);
   ctx.beginPath(); ctx.ellipse(0, 1.55, 3.9, 0.55, 0, 0, 7); ctx.fillStyle = "#14161a"; ctx.fill();
   ctx.restore();
 }
 function drawTitle() {
-  panel(16, 88);
+  panel(16, 92);
   drawCap(50, 14, 1.5);
   ctx.textAlign = "center";
-  ctx.fillStyle = "#e83a4e"; ctx.font = `bold ${S() * 7.2}px Georgia, serif`;
+  ctx.fillStyle = BRIGHTRED; ctx.font = `bold ${S() * 7.2}px ${SERIF}`;
   ctx.fillText("BLOODHOOK DEFENSE", canvas.width / 2, (HUD + 30) * S());
-  ctx.fillStyle = "#f3e9d2"; ctx.font = `${S() * 3.2}px Georgia, serif`;
+  ctx.fillStyle = CREAM; ctx.font = `${S() * 3.2}px ${SERIF}`;
   ctx.fillText("A lane-defense game in Blood. The rule is the S4 rule.", canvas.width / 2, (HUD + 37) * S());
-  ctx.font = `${S() * 3}px system-ui`; ctx.fillStyle = "#b9c0c9";
+  ctx.font = `${S() * 3}px ${MONO}`; ctx.fillStyle = "#c9bda9";
+  ctx.textAlign = "left";
   wrapText("Hooks descend in two lanes. GREEN hooks carry pay at or under the limit of 100 — hold your fire and let them dock. RED hooks are over the limit or unreadable — shoot them down. A red that reaches the base costs hull. A green shot down costs a demerit, and the Major's regard.", px(14), (HUD + 45) * S(), px(72), S() * 4.4);
-  ctx.fillStyle = "#37e08b"; ctx.font = `bold ${S() * 3.4}px system-ui`;
+  ctx.textAlign = "center";
+  ctx.fillStyle = GREEN; ctx.font = `bold ${S() * 3.4}px ${MONO}`;
   ctx.fillText("AIM with the mouse · FIRE with click / hold, J, K, or Space · WASD/arrows move the sight", canvas.width / 2, (HUD + 66) * S());
-  ctx.fillStyle = "#ffd75e"; ctx.font = `bold ${S() * 4.6}px Georgia, serif`;
+  ctx.fillStyle = AMBER; ctx.font = `bold ${S() * 4.6}px ${SERIF}`;
   ctx.fillText("— CLICK TO TAKE THE WALL —", canvas.width / 2, (HUD + 76) * S());
   ctx.textAlign = "left";
 }
@@ -291,13 +386,15 @@ const UPG = [
 ];
 function drawShop() {
   const f = frame;
-  panel(24, 95);
+  panel(22, 108);
   ctx.textAlign = "center";
-  ctx.fillStyle = "#f3e9d2"; ctx.font = `bold ${S() * 5}px Georgia, serif`;
+  ctx.fillStyle = CREAM; ctx.font = `bold ${S() * 5}px ${SERIF}`;
   ctx.fillText(`WAVE ${Math.round(f[1])} HELD`, canvas.width / 2, (HUD + 32) * S());
-  ctx.fillStyle = "#ffd75e"; ctx.font = `italic ${S() * 2.9}px Georgia, serif`;
+  ctx.fillStyle = AMBER; ctx.font = `italic ${S() * 2.9}px ${SERIF}`;
+  ctx.textAlign = "left";
   wrapText(`“${quip || pickQuip("shop")}” — MAJOR BLOOD`, px(10), (HUD + 39) * S(), px(80), S() * 3.8);
-  ctx.font = `bold ${S() * 3.2}px system-ui`; ctx.fillStyle = "#37e08b";
+  ctx.textAlign = "center";
+  ctx.font = `bold ${S() * 3.2}px ${MONO}`; ctx.fillStyle = GREEN;
   ctx.fillText(`PAY IN HAND: ${Math.round(f[2])}`, canvas.width / 2, (HUD + 52) * S());
   for (const c of CARDS) {
     const u = UPG[c.which], lvl = Math.round(u.lvl(f)), price = u.price(f);
@@ -305,36 +402,38 @@ function drawShop() {
     ctx.fillStyle = afford ? "rgba(46, 54, 64, 0.95)" : "rgba(30, 32, 38, 0.95)";
     ctx.beginPath(); ctx.roundRect(px(c.x), (HUD + CARD_Y) * S(), px(28), CARD_H * S(), px(1.6)); ctx.fill();
     ctx.strokeStyle = afford ? "#c9a227" : "#4a4f58"; ctx.lineWidth = Math.max(1, S() * 0.3); ctx.stroke();
-    ctx.fillStyle = "#f3e9d2"; ctx.font = `bold ${S() * 2.9}px system-ui`;
+    ctx.fillStyle = CREAM; ctx.font = `bold ${S() * 2.9}px ${MONO}`;
     ctx.fillText(u.name, px(c.x + 14), (HUD + CARD_Y + 4.6) * S());
-    ctx.fillStyle = "#8b93a0"; ctx.font = `${S() * 2.4}px system-ui`;
+    ctx.fillStyle = MUTED; ctx.font = `${S() * 2.4}px ${MONO}`;
     ctx.fillText(u.desc, px(c.x + 14), (HUD + CARD_Y + 8.4) * S());
-    ctx.fillStyle = "#ffd75e"; ctx.font = `bold ${S() * 2.8}px system-ui`;
+    ctx.fillStyle = AMBER; ctx.font = `bold ${S() * 2.8}px ${MONO}`;
     ctx.fillText("●".repeat(lvl) + "○".repeat(3 - lvl), px(c.x + 14), (HUD + CARD_Y + 12.6) * S());
     ctx.fillStyle = price === 0 ? "#8b93a0" : afford ? "#37e08b" : "#e83a4e";
-    ctx.font = `bold ${S() * 3}px system-ui`;
+    ctx.font = `bold ${S() * 3}px ${MONO}`;
     ctx.fillText(price === 0 ? "MAXED" : `BUY · ${Math.round(price)}`, px(c.x + 14), (HUD + CARD_Y + 16.8) * S());
   }
-  ctx.fillStyle = "#571e28";
+  ctx.fillStyle = "#8b1220";
   ctx.beginPath(); ctx.roundRect(px(NEXT.x), (HUD + NEXT.y) * S(), px(NEXT.w), NEXT.h * S(), px(1.6)); ctx.fill();
-  ctx.strokeStyle = "#c9a227"; ctx.stroke();
-  ctx.fillStyle = "#f3e9d2"; ctx.font = `bold ${S() * 3.6}px Georgia, serif`;
+  ctx.strokeStyle = GOLD; ctx.stroke();
+  ctx.fillStyle = CREAM; ctx.font = `bold ${S() * 3.6}px ${SERIF}`;
   ctx.fillText(`WAVE ${Math.round(f[1]) + 1} →`, canvas.width / 2, (HUD + NEXT.y + 4.9) * S());
   ctx.textAlign = "left";
 }
 function drawOver() {
   const f = frame;
-  panel(22, 82);
+  panel(20, 90);
   ctx.textAlign = "center";
   drawCap(50, 20, 1.3);
-  ctx.fillStyle = "#e83a4e"; ctx.font = `bold ${S() * 6.4}px Georgia, serif`;
+  ctx.fillStyle = BRIGHTRED; ctx.font = `bold ${S() * 6.4}px ${SERIF}`;
   ctx.fillText("THE BASE HAS FALLEN", canvas.width / 2, (HUD + 38) * S());
-  ctx.fillStyle = "#f3e9d2"; ctx.font = `${S() * 3.2}px system-ui`;
+  ctx.fillStyle = CREAM; ctx.font = `${S() * 3.2}px ${MONO}`;
   ctx.fillText(`Waves held: ${Math.round(f[1])} · Score ${Math.round(f[3])} · Pay earned ${Math.round(f[22])}`, canvas.width / 2, (HUD + 47) * S());
   ctx.fillText(`Greens docked ${Math.round(f[18])} · Reds down ${Math.round(f[20])} · Leaked ${Math.round(f[21])} · Greens shot ${Math.round(f[19])}`, canvas.width / 2, (HUD + 53) * S());
-  ctx.fillStyle = "#ffd75e"; ctx.font = `italic ${S() * 3}px Georgia, serif`;
+  ctx.fillStyle = AMBER; ctx.font = `italic ${S() * 3}px ${SERIF}`;
+  ctx.textAlign = "left";
   wrapText(`“${quip || QUIPS.over[0]}”`, px(14), (HUD + 61) * S(), px(72), S() * 4.2);
-  ctx.font = `bold ${S() * 4.2}px Georgia, serif`; ctx.fillStyle = "#37e08b";
+  ctx.textAlign = "center";
+  ctx.font = `bold ${S() * 4.2}px ${SERIF}`; ctx.fillStyle = GREEN;
   ctx.fillText("— CLICK TO MAN THE WALL AGAIN —", canvas.width / 2, (HUD + 74) * S());
   ctx.textAlign = "left";
 }
@@ -342,7 +441,7 @@ function drawOver() {
 // ---- input ----------------------------------------------------------------------
 function toVirtual(e) {
   const r = canvas.getBoundingClientRect();
-  return { x: (e.clientX - r.left) / r.width * 100, y: (e.clientY - r.top) / r.height * 112 };
+  return { x: (e.clientX - r.left) / r.width * 100, y: (e.clientY - r.top) / r.height * VH };
 }
 function setAim(vx, vyCore) {
   aimX = Math.max(0, Math.min(100, vx));
@@ -433,7 +532,7 @@ function tick(now) {
     window.bloodhook = { X, H, frame: () => frame };
     requestAnimationFrame((t) => { prev = t; tick(t); });
   } catch (e) {
-    ctx.fillStyle = "#e83a4e"; ctx.font = "bold 20px system-ui";
+    ctx.fillStyle = BRIGHTRED; ctx.font = "bold 20px Consolas, monospace";
     ctx.fillText("It broke: " + e.message, 24, 48);
     console.error(e);
   }

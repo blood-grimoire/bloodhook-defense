@@ -71,3 +71,39 @@ Mike played the live build at bloodgrimoire.com/play on 2026-12-25 and reported:
 Pace ruling, in his words: "a little slow but i think thats a good thing". The pace is a feature. The game rewards judgment over reflex. Future balance work keeps the pace unless Mike rules a change.
 
 The human verification gap in the first receipts stands closed. Real-browser rendering and play feel now hold a human pass.
+
+## Polish pass — 2026-12-25 (visual and layout only)
+
+Mike's word: "fix text overlaps and lets give it that sanguineOS retro feel". No balance number moved: speeds, spawn intervals, amounts, prices, and wave counts are untouched. Mike's pace ruling stands.
+
+### What overlapped, from Mike's wave-3 screenshot
+
+- The rule line ("dock ≤ 100 pays · over 100 rolls back") shared its row with the BASE readout and sat on the health bar's row space.
+- The run stats at the right of that row clipped off the canvas edge.
+- The base slogan ("— THE BASE · DOCK THE GREEN · ROLL BACK THE RED —") ran across the turret graphic in the base plate.
+- Hook amount labels sat inside the hook circles; two hooks stacked in a lane merged their labels into one unreadable blob.
+
+### The fixes
+
+- **The HUD owns three clean rows now** (the band grew from 12 to 13 virtual units; the canvas is 800×904). Row 1: WAVE · PAY · SCORE · DEMERITS (right-aligned, inside the edge). Row 2: the base health bar, the BASE number, and the rule line in the middle with room of its own. Row 3: the run record (docked · down · leaked · greens shot) left, the INBOUND count right. No row shares space with another.
+- **The slogan moved low in the base plate**, clear of the turret, which owns the plate's top-center alone.
+- **The Major's line left the HUD.** A quip now rides on its own gold-trimmed oxblood plate above the base, word-wrapped to two lines, and never covers the tallies.
+- **Amount labels ride on dark plates above their hooks**, edged in the hook's color. When two plates would share space, the later one steps to the side of its hook, then below it. A plate never shares a row with another plate.
+- **Spawn separation in the core** (the one core change): a spawn steers to the lane with clear water at the gate; when both lanes hold a hook high (y < 6), the spawn holds a beat and the queue keeps the count — a held spawn is delayed, never dropped. Amounts, speeds, intervals, and prices are unchanged, and the RNG call order on the unblocked path is identical to v1: the smoke run below reproduces v1's exact numbers.
+- Found on the way: the title, shop, and game-over panels wrapped their body copy with center alignment set, which pushed wrapped lines off-center. The wraps are left-aligned now, and the shop panel grew to contain its NEXT WAVE button, which v1 drew below the panel's edge.
+
+### The SanguineOS skin
+
+- The page is a window now: gunmetal frame with the classic bevel (light edge top-left, dark edge bottom-right), an oxblood-to-cardinal gradient title bar reading BLOODHOOK DEFENSE with decorative _ ▢ ✕ glyph boxes, and a menu strip under it. The page background carries a deep oxblood radial glow with a fine scanline and dither grain.
+- The canvas chrome follows: HUD and panels are beveled gunmetal with gold trim, the base is a beveled gunmetal plate with a gold rule, the lanes are oxblood water with gunmetal rims and gold dash spines, and a subtle scanline veil lies over the field.
+- Type follows the OS: Consolas/Courier for instruments and labels, Georgia for the Major and the headings, Tahoma on the page. No external fonts or assets: the file stays one self-contained page with zero external references.
+- The palette is the castle's own, taken from the SanguineOS build: gold `#c9a86a`, cardinal `#c1272d`, oxblood `#8b1220` / `#450a12`, cream `#f5f0e6`, gunmetal `#2e3238` / `#191c20`. Gameplay colors (green dock, red rollback, amber) keep their v1 meanings.
+
+### Receipts for the pass
+
+- `blood check core` and `blood check web` — ok. `blood lint core web` — **0 findings**.
+- `blood test core` — **10 picked, 10 passed**: the nine v1 tests plus the new `spawn separation: a hook enters only into clear water at the gate` (both lanes blocked: 2 seconds of spawn ticks enter nothing and the queue keeps all 8; gate cleared: the next hook enters with the hook ahead of it at least the minimum separation below).
+- `node smoke.mjs` on the shipped page — **PASS**: zero imports, ABI complete, wave 1 cleared in **1,335 steps, 329 earned, 5 docked, 3 reds down, pay identity exact** — v1's numbers to the digit.
+- DOM check on `dist/index.html`: canvas stands at 800×904, one script block, **zero external references**.
+- Sizes: wasm **36,091 bytes**; `dist/index.html` **78,617 bytes** (v1 was 72,035).
+- Not verified: the skin by a human eye. The VM browser limit stands; the first look at the new chrome is Mike's tap-through. The deploy is Alfred's step, after review.

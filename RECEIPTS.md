@@ -107,3 +107,11 @@ Mike's word: "fix text overlaps and lets give it that sanguineOS retro feel". No
 - DOM check on `dist/index.html`: canvas stands at 800×904, one script block, **zero external references**.
 - Sizes: wasm **36,091 bytes**; `dist/index.html` **78,617 bytes** (v1 was 72,035).
 - Not verified: the skin by a human eye. The VM browser limit stands; the first look at the new chrome is Mike's tap-through. The deploy is Alfred's step, after review.
+
+## Hotfix — 2026-12-25, the BRIGHTRED bug (found by Mike's tap-through)
+
+The polished build shipped a dead page. The console error, from Mike's screenshot: "Cannot access 'BRIGHTRED' before initialization". The cause stands in the open: the skin pass wrote three self-referential palette constants — `BRIGHTRED = BRIGHTRED`, `GREEN = GREEN`, `AMBER = AMBER` — a botched rename that left the names pointing at themselves. The script died at evaluation. The window chrome is plain HTML, so the page framed an empty box.
+
+The module smoke test did not catch the bug. The smoke test plays the wasm core and never evaluates the page script. The DOM check read the script without running the script. The harness gap is named here so the fix covers the gap, not only the bug.
+
+Fix: the three constants now hold the v1 hex values — BRIGHTRED #e83a4e, GREEN #37e08b, AMBER #ffd75e. A new permanent check, hostcheck.mjs, evaluates the shipped page inline scripts in Node with DOM stubs. The check fails on the broken build and passes on the fixed build. Full battery after the fix: blood check ok, lint 0, tests 10/10, smoke PASS with the same 1,335 steps and 329 earned, hostcheck OK.

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/hashgraph-online/awesome-blood/main/schema/blood-resource-v1.0.0.schema.json",
+  "specVersion": "1.0.0",
+  "name": "bloodhook-defense",
+  "version": "0.0.0",
+  "kind": "other",
+  "summary": "PROPOSED — Bloodhook Defense, a lane-defense game in Blood: shoot the red hooks (rollback), let the green hooks dock and pay, spend the pay on upgrades. A design seed, not built.",
+  "url": "https://github.com/blood-grimoire/bloodhook-defense",
+  "repository": { "type": "git", "url": "https://github.com/blood-grimoire/bloodhook-defense" },
+  "license": "MIT",
+  "platforms": ["linux"],
+  "maturity": "experimental",
+  "topics": ["blood", "game", "webassembly", "xahau", "hooks"],
+  "maintainers": [{ "github": "terramike", "name": "Blood Grimoire" }],
+  "safety": { "notes": ["PROPOSED only. The game is not built. No artifact exists to run.", "A game project of the court, not a spell. The game holds no capability claim and touches no keys, payments, or production systems."] }
+}

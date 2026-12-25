@@ -1,5 +1,7 @@
 # bloodhook-defense
 
+<p align="center"><img src="assets/logo.png" width="280"></p>
+
 **Status: 📜 PROPOSED** — a design seed, laid down 2026-12-25. Not a priority. The court molds the design as the court grows into Blood.
 
 **This is a court project, not a spell.** The game holds no capability claim. The game signs nothing and moves no money. The game teaches the court law by play.

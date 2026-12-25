@@ -2,7 +2,7 @@
 
 <p align="center"><img src="assets/logo.png" width="280"></p>
 
-**Status: 🎮 V1 BUILT** — 2026-12-25, the same day the seed was laid. Mike gave the word and the court built it. Play it: open `dist/index.html` in a browser, or run `./build.sh` and serve `dist/`. Design record: `DESIGN.md`. Build and test receipts: `RECEIPTS.md`. Headless verification: `node smoke.mjs`.
+**Status: 🎮 V1 BUILT** — 2026-12-25, the same day the seed was laid. Mike gave the word and the court built it. Play it live: https://bloodgrimoire.com/play — or open `dist/index.html` in a browser, or run `./build.sh` and serve `dist/`. Design record: `DESIGN.md`. Build and test receipts: `RECEIPTS.md`. Headless verification: `node smoke.mjs`.
 
 The core is Blood 0.0.23 compiled to WebAssembly with **zero host imports**. The module computes. The page only draws, forwards input, and beeps. The host holds no game rule.
 

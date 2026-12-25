@@ -63,3 +63,11 @@ DOM-level check (linkedom): the page parses, `canvas#view` stands at 800×896, o
 Pre-alpha lab material. The game touches no keys, no payments, no real accounts. The rule it teaches stands on the Xahau testnet as the S4 Hook.
 
 *Agents bound by Blood.*
+
+## Human tap-through — 2026-12-25
+
+Mike played the live build at bloodgrimoire.com/play on 2026-12-25 and reported: the game works, the game is fun. His screenshot shows wave 3, pay 106, score 284, demerits 2, base 100, docked 10, down 6, leaked 0.
+
+Pace ruling, in his words: "a little slow but i think thats a good thing". The pace is a feature. The game rewards judgment over reflex. Future balance work keeps the pace unless Mike rules a change.
+
+The human verification gap in the first receipts stands closed. Real-browser rendering and play feel now hold a human pass.

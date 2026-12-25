@@ -115,3 +115,7 @@ The polished build shipped a dead page. The console error, from Mike's screensho
 The module smoke test did not catch the bug. The smoke test plays the wasm core and never evaluates the page script. The DOM check read the script without running the script. The harness gap is named here so the fix covers the gap, not only the bug.
 
 Fix: the three constants now hold the v1 hex values — BRIGHTRED #e83a4e, GREEN #37e08b, AMBER #ffd75e. A new permanent check, hostcheck.mjs, evaluates the shipped page inline scripts in Node with DOM stubs. The check fails on the broken build and passes on the fixed build. Full battery after the fix: blood check ok, lint 0, tests 10/10, smoke PASS with the same 1,335 steps and 329 earned, hostcheck OK.
+
+## Polish tap-through — 2026-12-25
+
+Mike played the fixed polished build at bloodgrimoire.com/play on 2026-12-25 and ruled: "Play works and looks good." The SanguineOS skin and the three-row HUD hold a human pass. The overlap fixes hold a human pass. The verification record for the polish pass stands closed.

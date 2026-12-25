@@ -1,0 +1,242 @@
+/// Tests for the game core. The scripted gunner plays real runs through the
+/// same update the browser drives. Fixed seeds make every run repeat.
+namespace bloodhook
+
+/// One gunner step: aim at the lowest shootable hook with a clear lane below
+/// it, lead the target, and fire only on that target. Greens are never a
+/// target, and no shot leaves while a green sits between the turret and the
+/// target in the same lane.
+priv fn gunner_step(mut g: Game, dt: f32) {
+    let best: u64 = 0
+    let found = false
+    let hi: u64 = 0
+    while hi < g.hooks.len() {
+        let hk = g.hooks[hi]
+        if hk.kind != KIND_GREEN && !hk.dead {
+            // The lane below the target must hold no green. A shot meets the
+            // lowest hook on its line first, so a green below the target in
+            // the same lane takes the shot instead.
+            let clear = true
+            let gi: u64 = 0
+            while gi < g.hooks.len() {
+                let other = g.hooks[gi]
+                if other.kind == KIND_GREEN && other.lane == hk.lane && other.y > hk.y { clear = false }
+                gi = gi + 1
+            }
+            // Damage accounting: never put more damage in flight toward the
+            // target than the target has health. A surplus shot is the one
+            // that flies past a fresh kill and finds a green above it.
+            // A shot counts as bound for the target lane when the shot flies
+            // on the target side of the turret and still rides below it.
+            if clear {
+                let bound: f32 = 0.0
+                let qi: u64 = 0
+                while qi < g.shots.len() {
+                    let s = g.shots[qi]
+                    if s.y > hk.y && (s.x - TURRET_X) * (hk.x - TURRET_X) > 0.0 { bound = bound + 1.0 + g.dmg_level.to_f32() }
+                    qi = qi + 1
+                }
+                if bound >= hk.hp { clear = false }
+            }
+            if clear && (!found || hk.y > g.hooks[best].y) {
+                found = true
+                best = hi
+            }
+        }
+        hi = hi + 1
+    }
+    if found {
+        let hk = g.hooks[best]
+        let dist = TURRET_Y - hk.y
+        let lead = hk.speed * dist / 95.0
+        g.aim_x = hk.x
+        g.aim_y = hk.y + lead
+        g.firing = true
+    } else {
+        g.firing = false
+    }
+    g.update(dt)
+}
+
+/// Play until the phase leaves PHASE_PLAY or the step budget runs out.
+priv fn play_out(mut g: Game, max_steps: u64) {
+    let i: u64 = 0
+    while g.phase == PHASE_PLAY && i < max_steps {
+        gunner_step(mut g, 1.0 / 60.0)
+        i = i + 1
+    }
+}
+
+priv fn fresh_wave(seed: u64) -> Game {
+    let g = Game.new(seed)
+    g.next()
+    move g
+}
+
+test "the rule: greens at or under the limit, reds over it or junk, whales over it" {
+    let g = fresh_wave(11)
+    g.to_spawn = 0
+    g.hooks.clear()
+    for k in 0u32..240 {
+        g.spawn_one()
+        let hk = g.hooks[g.hooks.len() - 1]
+        if hk.kind == KIND_GREEN {
+            assert hk.amount >= 1 && hk.amount <= LIMIT
+            assert hk.amount >= 10
+        } else {
+            assert hk.junk || hk.amount > LIMIT
+        }
+        if k % 3 == 0 { g.spawn_whale() }
+        let w = g.hooks[g.hooks.len() - 1]
+        if k % 3 == 0 {
+            assert w.kind == KIND_WHALE
+            assert w.amount >= 500 && w.amount <= 900
+        }
+    }
+    assert g.hooks.len() >= 240
+}
+
+test "a leaked red costs health" {
+    let g = fresh_wave(7)
+    g.to_spawn = 0
+    g.hooks.clear()
+    g.hooks.push(Hook { lane: 0, x: LANE_LEFT, y: 93.5, kind: KIND_RED, junk: false, amount: 200, hp: 3.0, full_hp: 3.0, speed: 10.0, sway: 0.0, dead: false })
+    let before = g.health
+    g.update(0.2)
+    assert g.reds_leaked == 1
+    assert g.health < before
+    assert g.health == 100.0 - 16.0
+}
+
+test "a docked green pays, and only a dock pays" {
+    let g = fresh_wave(7)
+    g.to_spawn = 0
+    g.hooks.clear()
+    g.hooks.push(Hook { lane: 1, x: LANE_RIGHT, y: 93.5, kind: KIND_GREEN, junk: false, amount: 80, hp: 1.0, full_hp: 1.0, speed: 10.0, sway: 0.0, dead: false })
+    g.update(0.2)
+    assert g.greens_docked == 1
+    assert g.money == 80
+    assert g.total_earned == 80
+    assert g.health == g.full_health
+}
+
+test "shooting a green applies the penalty" {
+    let g = fresh_wave(7)
+    g.to_spawn = 0
+    g.hooks.clear()
+    g.hooks.push(Hook { lane: 0, x: LANE_LEFT, y: 40.0, kind: KIND_GREEN, junk: false, amount: 60, hp: 1.0, full_hp: 1.0, speed: 0.0, sway: 0.0, dead: false })
+    g.score = 100
+    let i: u64 = 0
+    while g.greens_shot == 0 && i < 240 {
+        g.aim_x = g.hooks[0].x
+        g.aim_y = g.hooks[0].y
+        g.firing = true
+        g.update(1.0 / 60.0)
+        i = i + 1
+    }
+    assert g.greens_shot == 1
+    assert g.demerits == 1
+    assert g.money == 0
+    assert g.total_earned == 0
+    assert g.score == 75
+}
+
+test "the shop: prices, payment, caps, and closed doors" {
+    let g = fresh_wave(3)
+    g.to_spawn = 0
+    g.hooks.clear()
+    // A buy during play is a closed door.
+    g.buy(0)
+    assert g.dmg_level == 0
+    g.update(0.05)
+    assert g.phase == PHASE_SHOP
+    assert g.price(0) == 100
+    assert g.price(2) == 150
+    g.money = 90
+    g.buy(0)
+    assert g.dmg_level == 0
+    assert g.money == 90
+    g.money = 500
+    g.buy(0)
+    assert g.dmg_level == 1
+    assert g.money == 400
+    assert g.total_spent == 100
+    assert g.price(0) == 180
+    g.buy(9)
+    assert g.money == 400
+    g.money = 100000
+    g.buy(0)
+    g.buy(0)
+    assert g.dmg_level == 3
+    assert g.price(0) == 0
+    let spent = g.total_spent
+    g.buy(0)
+    assert g.total_spent == spent
+}
+
+test "wave progression: clear, shop, next wave" {
+    let g = fresh_wave(5)
+    assert g.wave == 1
+    assert g.phase == PHASE_PLAY
+    assert g.to_spawn == 8
+    g.to_spawn = 0
+    g.hooks.clear()
+    g.update(0.05)
+    assert g.phase == PHASE_SHOP
+    g.next()
+    assert g.wave == 2
+    assert g.phase == PHASE_PLAY
+    assert g.to_spawn == 10
+}
+
+test "a scripted gunner plays wave one: the economy grows only through docked greens" {
+    let g = fresh_wave(42)
+    play_out(mut g, 60 * 240)
+    assert g.phase == PHASE_SHOP
+    assert g.wave == 1
+    assert g.greens_shot == 0
+    assert g.demerits == 0
+    assert g.total_earned > 0
+    assert g.money == g.total_earned - g.total_spent
+    assert g.money == g.total_earned
+    assert g.greens_docked >= 3
+    assert g.reds_killed >= 1
+}
+
+test "a computer gunner survives three waves and buys upgrades" {
+    let g = fresh_wave(2025)
+    let w: u32 = 0
+    while w < 3 {
+        play_out(mut g, 60 * 300)
+        assert g.phase == PHASE_SHOP
+        // The gunner buys damage first, then rate, then slow, as money allows.
+        if g.money >= g.price(0) && g.price(0) > 0 { g.buy(0) }
+        if g.money >= g.price(1) && g.price(1) > 0 { g.buy(1) }
+        if g.money >= g.price(2) && g.price(2) > 0 { g.buy(2) }
+        assert g.money == g.total_earned - g.total_spent
+        if w < 2 { g.next() }
+        w = w + 1
+    }
+    assert g.wave == 3
+    assert g.health > 0.0
+    assert g.greens_shot == 0
+    assert g.total_spent > 0
+}
+
+test "the whale leaks heavy and the base can fall" {
+    let g = fresh_wave(9)
+    g.to_spawn = 0
+    g.hooks.clear()
+    g.health = 25.0
+    g.hooks.push(Hook { lane: 0, x: LANE_LEFT, y: 93.5, kind: KIND_WHALE, junk: false, amount: 700, hp: 14.0, full_hp: 14.0, speed: 10.0, sway: 0.0, dead: false })
+    g.update(0.2)
+    assert g.reds_leaked == 1
+    assert g.phase == PHASE_OVER
+    assert g.health == 0.0
+    // Restart from game over resets the run.
+    g.next()
+    assert g.phase == PHASE_PLAY
+    assert g.wave == 1
+    assert g.health == g.full_health
+    assert g.money == 0
+}

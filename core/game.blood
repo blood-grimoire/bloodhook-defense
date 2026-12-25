@@ -1,0 +1,563 @@
+/// Bloodhook Defense — the game core. Every rule lives here. The host only draws.
+/// The rule under the game is the S4 Hook rule: at or below the limit accepts,
+/// above the limit rolls back. Green hooks are valid payments. Red hooks are not.
+namespace bloodhook
+
+/// The limit. A payment at or below the limit is valid. The S4 Hook uses 100 XAH.
+pub const LIMIT: u64 = 100
+
+pub const PHASE_TITLE: u32 = 0
+pub const PHASE_PLAY: u32 = 1
+pub const PHASE_SHOP: u32 = 2
+pub const PHASE_OVER: u32 = 3
+
+pub const KIND_GREEN: u32 = 0
+pub const KIND_RED: u32 = 1
+pub const KIND_WHALE: u32 = 2
+
+/// Notable events. The host picks a Major quip from the event code.
+pub const EV_NONE: u32 = 0
+pub const EV_GREEN_SHOT: u32 = 1
+pub const EV_LEAK: u32 = 2
+pub const EV_WAVE_CLEAN: u32 = 3
+pub const EV_WAVE_MESSY: u32 = 4
+pub const EV_OVER: u32 = 5
+pub const EV_WHALE_DOWN: u32 = 6
+
+/// Sound event codes. The host plays one beep per code.
+pub const SFX_SHOT: u32 = 1
+pub const SFX_RED_DOWN: u32 = 2
+pub const SFX_DOCK: u32 = 3
+pub const SFX_LEAK: u32 = 4
+pub const SFX_GREEN_SHOT: u32 = 5
+pub const SFX_BUY: u32 = 6
+pub const SFX_WAVE: u32 = 7
+pub const SFX_OVER: u32 = 8
+pub const SFX_WHALE_DOWN: u32 = 9
+
+/// The field is 100 by 100 units. The base line sits at y 94.
+pub const BASE_Y: f32 = 94.0
+pub const TURRET_X: f32 = 50.0
+pub const TURRET_Y: f32 = 96.0
+pub const LANE_LEFT: f32 = 30.0
+pub const LANE_RIGHT: f32 = 70.0
+
+/// The state frame layout. The host reads one flat array per frame.
+pub const FRAME_FLOATS: u64 = 376
+pub const MAX_HOOKS_DRAW: u64 = 40
+pub const MAX_SHOTS_DRAW: u64 = 48
+
+@derive(Copy)
+pub struct Hook {
+    pub lane: u32
+    pub x: f32
+    pub y: f32
+    pub kind: u32
+    /// A junk hook holds no readable amount. The label reads ERR. Junk is red by law.
+    pub junk: bool
+    pub amount: u64
+    pub hp: f32
+    pub full_hp: f32
+    pub speed: f32
+    pub sway: f32
+    pub dead: bool
+}
+
+@derive(Copy)
+pub struct Shot {
+    pub x: f32
+    pub y: f32
+    pub vx: f32
+    pub vy: f32
+    pub spent: bool
+}
+
+pub struct Game {
+    pub phase: u32
+    pub wave: u32
+    pub money: u64
+    pub score: u64
+    pub health: f32
+    pub full_health: f32
+    pub demerits: u32
+    pub dmg_level: u32
+    pub rate_level: u32
+    pub slow_level: u32
+    pub aim_x: f32
+    pub aim_y: f32
+    pub firing: bool
+    pub fire_cd: f32
+    pub hooks: Vec<Hook>
+    pub shots: Vec<Shot>
+    pub sfx: Vec<u32>
+    pub to_spawn: u32
+    pub whales_left: u32
+    pub spawned: u32
+    pub wave_total: u32
+    pub spawn_timer: f32
+    pub event: u32
+    pub event_seq: u64
+    pub greens_docked: u64
+    pub greens_shot: u64
+    pub reds_killed: u64
+    pub reds_leaked: u64
+    pub total_earned: u64
+    pub total_spent: u64
+    pub wave_leaks: u32
+    pub wave_demerits: u32
+    rng_state: u64
+}
+
+// ---- randomness -------------------------------------------------------------
+// Plain xorshift64. Shifts and xors only, so no overflow path exists.
+
+priv fn Game.rng(mut g: Game) -> u64 {
+    let x = g.rng_state
+    let a = x ^ (x << 13)
+    let b = a ^ (a >> 7)
+    let c = b ^ (b << 17)
+    g.rng_state = c
+    c
+}
+
+priv fn Game.rng_below(mut g: Game, n: u64) -> u64 {
+    if n == 0 { 0 } else { g.rng() % n }
+}
+
+/// A unit value in [0, 1) with ten thousand steps.
+priv fn Game.rng_unit(mut g: Game) -> f32 {
+    g.rng_below(10000).to_f32() / 10000.0
+}
+
+// ---- build ------------------------------------------------------------------
+
+pub fn Game.new(seed: u64) -> Game {
+    Game {
+        phase: PHASE_TITLE,
+        wave: 0,
+        money: 0,
+        score: 0,
+        health: 100.0,
+        full_health: 100.0,
+        demerits: 0,
+        dmg_level: 0,
+        rate_level: 0,
+        slow_level: 0,
+        aim_x: 50.0,
+        aim_y: 20.0,
+        firing: false,
+        fire_cd: 0.0,
+        hooks: [],
+        shots: [],
+        sfx: [],
+        to_spawn: 0,
+        whales_left: 0,
+        spawned: 0,
+        wave_total: 0,
+        spawn_timer: 0.0,
+        event: EV_NONE,
+        event_seq: 0,
+        greens_docked: 0,
+        greens_shot: 0,
+        reds_killed: 0,
+        reds_leaked: 0,
+        total_earned: 0,
+        total_spent: 0,
+        wave_leaks: 0,
+        wave_demerits: 0,
+        rng_state: if seed == 0 { 0xB100D5EED } else { seed },
+    }
+}
+
+priv fn Game.reset_run(mut g: Game) {
+    g.money = 0
+    g.score = 0
+    g.health = g.full_health
+    g.demerits = 0
+    g.dmg_level = 0
+    g.rate_level = 0
+    g.slow_level = 0
+    g.greens_docked = 0
+    g.greens_shot = 0
+    g.reds_killed = 0
+    g.reds_leaked = 0
+    g.total_earned = 0
+    g.total_spent = 0
+    g.hooks.clear()
+    g.shots.clear()
+    g.sfx.clear()
+    g.fire_cd = 0.0
+}
+
+priv fn Game.begin_wave(mut g: Game) {
+    g.wave_total = 6 + 2 * g.wave
+    g.to_spawn = g.wave_total
+    g.spawned = 0
+    g.whales_left = if g.wave >= 3 { std.num.min(g.wave - 2, 3) } else { 0 }
+    g.spawn_timer = 0.4
+    g.wave_leaks = 0
+    g.wave_demerits = 0
+    g.hooks.clear()
+    g.shots.clear()
+}
+
+/// The start button, the next wave button, and the restart button are one verb.
+/// The phase decides the meaning. A call during play does nothing.
+pub fn Game.next(mut g: Game) {
+    if g.phase == PHASE_TITLE || g.phase == PHASE_OVER {
+        g.reset_run()
+        g.wave = 1
+        g.begin_wave()
+        g.phase = PHASE_PLAY
+    } else if g.phase == PHASE_SHOP {
+        g.wave = g.wave + 1
+        g.begin_wave()
+        g.phase = PHASE_PLAY
+    }
+}
+
+// ---- spawning ---------------------------------------------------------------
+
+priv fn Game.red_pct(g: Game) -> u64 {
+    std.num.min(30 + 5 * g.wave.to_u64(), 62)
+}
+
+priv fn Game.base_speed(g: Game) -> f32 {
+    6.0 + 0.8 * g.wave.to_f32()
+}
+
+priv fn Game.spawn_interval(g: Game) -> f32 {
+    std.num.max(1.3 - 0.07 * g.wave.to_f32(), 0.5)
+}
+
+pub fn Game.spawn_one(mut g: Game) {
+    let lane = g.rng_below(2).to_u32()
+    let x = if lane == 0 { LANE_LEFT } else { LANE_RIGHT }
+    let speed = g.base_speed() * (0.85 + 0.3 * g.rng_unit())
+    let sway = g.rng_unit() * 6.28318
+    let roll = g.rng_below(100)
+    if roll < g.red_pct() {
+        // A red hook: over the limit, or junk with no readable amount.
+        if g.wave >= 2 && g.rng_below(5) == 0 {
+            g.hooks.push(Hook { lane, x, y: -4.0, kind: KIND_RED, junk: true, amount: 0, hp: 1.0, full_hp: 1.0, speed, sway, dead: false })
+        } else {
+            let amount = 101 + g.rng_below(250)
+            let hp = (1 + amount / 100).to_f32()
+            g.hooks.push(Hook { lane, x, y: -4.0, kind: KIND_RED, junk: false, amount, hp, full_hp: hp, speed, sway, dead: false })
+        }
+    } else {
+        // A green hook: at or below the limit, by construction. The S4 rule.
+        let amount = 10 + g.rng_below(91)
+        g.hooks.push(Hook { lane, x, y: -4.0, kind: KIND_GREEN, junk: false, amount, hp: 1.0, full_hp: 1.0, speed, sway, dead: false })
+    }
+}
+
+pub fn Game.spawn_whale(mut g: Game) {
+    let lane = g.rng_below(2).to_u32()
+    let x = if lane == 0 { LANE_LEFT } else { LANE_RIGHT }
+    let amount = 500 + g.rng_below(401)
+    let hp = 12.0 + g.wave.to_f32()
+    let speed = g.base_speed() * 0.45
+    g.hooks.push(Hook { lane, x, y: -6.0, kind: KIND_WHALE, junk: false, amount, hp, full_hp: hp, speed, sway: 0.0, dead: false })
+}
+
+priv fn Game.spawn_step(mut g: Game, dt: f32) {
+    if g.to_spawn == 0 { return }
+    g.spawn_timer = g.spawn_timer - dt
+    if g.spawn_timer > 0.0 { return }
+    g.spawn_timer = g.spawn_timer + g.spawn_interval()
+    // A whale comes mid wave, never first and never last.
+    let mid = g.spawned > g.wave_total / 3 && g.to_spawn > 2
+    if g.whales_left > 0 && mid && g.rng_below(3) == 0 {
+        g.spawn_whale()
+        g.whales_left = g.whales_left - 1
+    } else {
+        g.spawn_one()
+    }
+    g.to_spawn = g.to_spawn - 1
+    g.spawned = g.spawned + 1
+}
+
+// ---- combat -----------------------------------------------------------------
+
+priv fn Game.damage(g: Game) -> f32 { 1.0 + g.dmg_level.to_f32() }
+
+priv fn Game.fire_rate(g: Game) -> f32 { 3.0 + 1.5 * g.rate_level.to_f32() }
+
+/// The speed factor inside the slow field. 1.0 outside the field or at level 0.
+priv fn Game.slow_factor(g: Game, y: f32) -> f32 {
+    if g.slow_level == 0 || y <= 55.0 { 1.0 } else { std.num.max(1.0 - 0.12 * g.slow_level.to_f32(), 0.45) }
+}
+
+priv fn Game.hook_radius(kind: u32) -> f32 {
+    if kind == KIND_WHALE { 6.5 } else if kind == KIND_RED { 3.6 } else { 3.2 }
+}
+
+priv fn Game.fire(mut g: Game) {
+    let dx = g.aim_x - TURRET_X
+    let dy = g.aim_y - TURRET_Y
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    let ux = if len < 1.0 { 0.0 } else { dx / len }
+    let uy = if len < 1.0 { -1.0 } else { dy / len }
+    g.shots.push(Shot { x: TURRET_X, y: TURRET_Y - 2.0, vx: ux * 95.0, vy: uy * 95.0, spent: false })
+    g.sfx.push(SFX_SHOT)
+    g.fire_cd = 1.0 / g.fire_rate()
+}
+
+priv fn Game.note_event(mut g: Game, ev: u32) {
+    g.event = ev
+    g.event_seq = g.event_seq + 1
+}
+
+/// A shot destroyed a hook. Greens punish. Reds pay in score. Whales pay more.
+priv fn Game.resolve_kill(mut g: Game, hk: Hook) {
+    if hk.kind == KIND_GREEN {
+        g.greens_shot = g.greens_shot + 1
+        g.demerits = g.demerits + 1
+        g.wave_demerits = g.wave_demerits + 1
+        g.score = if g.score >= 25 { g.score - 25 } else { 0 }
+        g.sfx.push(SFX_GREEN_SHOT)
+        g.note_event(EV_GREEN_SHOT)
+    } else if hk.kind == KIND_WHALE {
+        g.reds_killed = g.reds_killed + 1
+        g.score = g.score + 150 + hk.amount / 10
+        g.sfx.push(SFX_WHALE_DOWN)
+        g.note_event(EV_WHALE_DOWN)
+    } else {
+        g.reds_killed = g.reds_killed + 1
+        g.score = g.score + 10 + hk.amount / 10
+        g.sfx.push(SFX_RED_DOWN)
+    }
+}
+
+/// A hook reached the base line. Greens dock and pay. Reds cost health.
+priv fn Game.resolve_dock(mut g: Game, hk: Hook) {
+    if hk.kind == KIND_GREEN {
+        g.money = g.money + hk.amount
+        g.total_earned = g.total_earned + hk.amount
+        g.greens_docked = g.greens_docked + 1
+        g.score = g.score + 5
+        g.sfx.push(SFX_DOCK)
+    } else {
+        let dmg = if hk.kind == KIND_WHALE { 30.0 } else { 8.0 + (hk.amount / 25).to_f32() }
+        g.health = g.health - dmg
+        g.reds_leaked = g.reds_leaked + 1
+        g.wave_leaks = g.wave_leaks + 1
+        g.sfx.push(SFX_LEAK)
+        g.note_event(EV_LEAK)
+        if g.health <= 0.0 {
+            g.health = 0.0
+            g.phase = PHASE_OVER
+            g.sfx.push(SFX_OVER)
+            g.note_event(EV_OVER)
+        }
+    }
+}
+
+// ---- the update ---------------------------------------------------------------
+
+pub fn Game.update(mut g: Game, dt: f32) {
+    if g.phase != PHASE_PLAY { return }
+    let step = std.num.min(dt, 0.05)
+
+    g.spawn_step(step)
+
+    // The turret fires on the player word, at the core rate.
+    if g.fire_cd > 0.0 { g.fire_cd = g.fire_cd - step }
+    if g.firing && g.fire_cd <= 0.0 { g.fire() }
+
+    // Shots fly.
+    let flown: Vec<Shot> = []
+    for s in g.shots {
+        let nx = s.x + s.vx * step
+        let ny = s.y + s.vy * step
+        if !s.spent && nx >= -5.0 && nx <= 105.0 && ny >= -8.0 && ny <= 105.0 {
+            flown.push(Shot { x: nx, y: ny, vx: s.vx, vy: s.vy, spent: false })
+        }
+    }
+    g.shots = flown
+
+    // Hooks descend. The slow field holds the lower field.
+    let moved: Vec<Hook> = []
+    for hk in g.hooks {
+        if hk.dead {
+            moved.push(hk)
+        } else {
+            let ny = hk.y + hk.speed * g.slow_factor(hk.y) * step
+            let base_x = if hk.lane == 0 { LANE_LEFT } else { LANE_RIGHT }
+            let nx = base_x + 1.5 * std.f32.sin(hk.sway + ny * 0.08)
+            moved.push(Hook { lane: hk.lane, x: nx, y: ny, kind: hk.kind, junk: hk.junk, amount: hk.amount, hp: hk.hp, full_hp: hk.full_hp, speed: hk.speed, sway: hk.sway, dead: false })
+        }
+    }
+    g.hooks = moved
+
+    // Shots meet hooks. The first hook on the line takes the shot.
+    let si: u64 = 0
+    while si < g.shots.len() {
+        let s = g.shots[si]
+        let hi: u64 = 0
+        let hit: u64 = 0
+        let found = false
+        while hi < g.hooks.len() {
+            let hk = g.hooks[hi]
+            if !hk.dead {
+                let dx = s.x - hk.x
+                let dy = s.y - hk.y
+                let r = Game.hook_radius(hk.kind) + 1.3
+                if dx * dx + dy * dy < r * r {
+                    found = true
+                    hit = hi
+                    break
+                }
+            }
+            hi = hi + 1
+        }
+        if found {
+            let hk = g.hooks[hit]
+            let nh = hk.hp - g.damage()
+            g.hooks[hit].hp = nh
+            g.shots[si].spent = true
+            if nh <= 0.0 {
+                g.hooks[hit].dead = true
+                g.resolve_kill(hk)
+            }
+        }
+        si = si + 1
+    }
+
+    // Hooks reach the base, or leave the field dead.
+    let kept: Vec<Hook> = []
+    for hk in g.hooks {
+        if hk.dead {
+            // A dead hook leaves no trace.
+        } else if hk.y >= BASE_Y {
+            g.resolve_dock(hk)
+        } else {
+            kept.push(hk)
+        }
+    }
+    g.hooks = kept
+
+    // Spent shots leave.
+    let live: Vec<Shot> = []
+    for s in g.shots { if !s.spent { live.push(s) } }
+    g.shots = live
+
+    // The wave ends when the sky is empty and the spawn queue is empty.
+    if g.phase == PHASE_PLAY && g.to_spawn == 0 && g.hooks.len() == 0 {
+        g.phase = PHASE_SHOP
+        g.firing = false
+        if g.wave_leaks == 0 && g.wave_demerits == 0 {
+            g.score = g.score + 50
+            g.note_event(EV_WAVE_CLEAN)
+        } else {
+            g.note_event(EV_WAVE_MESSY)
+        }
+        g.sfx.push(SFX_WAVE)
+    }
+}
+
+// ---- the shop -----------------------------------------------------------------
+
+/// Prices by upgrade and level. 0 means maxed or unknown. The core holds the table.
+pub fn Game.price(g: Game, which: u32) -> u64 {
+    if which == 0 {
+        if g.dmg_level == 0 { 100 } else if g.dmg_level == 1 { 180 } else if g.dmg_level == 2 { 300 } else { 0 }
+    } else if which == 1 {
+        if g.rate_level == 0 { 100 } else if g.rate_level == 1 { 180 } else if g.rate_level == 2 { 300 } else { 0 }
+    } else if which == 2 {
+        if g.slow_level == 0 { 150 } else if g.slow_level == 1 { 250 } else if g.slow_level == 2 { 400 } else { 0 }
+    } else {
+        0
+    }
+}
+
+/// Buy upgrade 0 damage, 1 fire rate, 2 slow field. The shop phase only.
+/// Low money and max level are silent no-ops. The host greys the button.
+pub fn Game.buy(mut g: Game, which: u32) {
+    if g.phase != PHASE_SHOP { return }
+    let p = g.price(which)
+    if p == 0 || g.money < p { return }
+    g.money = g.money - p
+    g.total_spent = g.total_spent + p
+    if which == 0 { g.dmg_level = g.dmg_level + 1 } else if which == 1 { g.rate_level = g.rate_level + 1 } else { g.slow_level = g.slow_level + 1 }
+    g.sfx.push(SFX_BUY)
+}
+
+// ---- the state frame ------------------------------------------------------------
+
+/// Build the flat state frame and drain the sound queue into it.
+/// Header slots 0 to 31, sound codes at 32 to 39, hooks at 40, shots after hooks.
+pub fn Game.take_frame(mut g: Game) -> Vec<f32> {
+    let out: Vec<f32> = []
+    out.push(g.phase.to_f32())
+    out.push(g.wave.to_f32())
+    out.push(g.money.to_f32())
+    out.push(g.score.to_f32())
+    out.push(g.health)
+    out.push(g.full_health)
+    out.push(g.demerits.to_f32())
+    out.push(LIMIT.to_f32())
+    out.push(g.dmg_level.to_f32())
+    out.push(g.rate_level.to_f32())
+    out.push(g.slow_level.to_f32())
+    out.push(g.price(0).to_f32())
+    out.push(g.price(1).to_f32())
+    out.push(g.price(2).to_f32())
+    out.push(g.event.to_f32())
+    out.push(g.event_seq.to_f32())
+    out.push(g.aim_x)
+    out.push(g.aim_y)
+    out.push(g.greens_docked.to_f32())
+    out.push(g.greens_shot.to_f32())
+    out.push(g.reds_killed.to_f32())
+    out.push(g.reds_leaked.to_f32())
+    out.push(g.total_earned.to_f32())
+    out.push(g.total_spent.to_f32())
+    out.push(g.damage())
+    out.push(g.fire_rate())
+    out.push(((1.0 - g.slow_factor(80.0)) * 100.0))
+    out.push(g.to_spawn.to_f32())
+    out.push(g.wave_total.to_f32())
+    out.push(g.shots.len().to_f32())
+    out.push(std.num.min(g.sfx.len(), 8).to_f32())
+    out.push(g.hooks.len().to_f32())
+    let si: u64 = 0
+    while si < 8 {
+        if si < g.sfx.len() { out.push(g.sfx[si].to_f32()) } else { out.push(0.0) }
+        si = si + 1
+    }
+    g.sfx.clear()
+    let hn = std.num.min(g.hooks.len(), MAX_HOOKS_DRAW)
+    let hi: u64 = 0
+    while hi < hn {
+        let hk = g.hooks[hi]
+        out.push(hk.x)
+        out.push(hk.y)
+        out.push(hk.kind.to_f32())
+        out.push(hk.amount.to_f32())
+        out.push(if hk.junk { 1.0 } else { 0.0 })
+        out.push(if hk.full_hp > 0.0 { hk.hp / hk.full_hp } else { 0.0 })
+        hi = hi + 1
+    }
+    let pad = MAX_HOOKS_DRAW - hn
+    let pi: u64 = 0
+    while pi < pad * 6 {
+        out.push(0.0)
+        pi = pi + 1
+    }
+    let sn = std.num.min(g.shots.len(), MAX_SHOTS_DRAW)
+    let qi: u64 = 0
+    while qi < sn {
+        out.push(g.shots[qi].x)
+        out.push(g.shots[qi].y)
+        qi = qi + 1
+    }
+    let spad = MAX_SHOTS_DRAW - sn
+    let ri: u64 = 0
+    while ri < spad * 2 {
+        out.push(0.0)
+        ri = ri + 1
+    }
+    out
+}

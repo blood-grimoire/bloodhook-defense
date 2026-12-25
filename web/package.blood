@@ -1,0 +1,10 @@
+/// `bloodhook.web`: the WebAssembly surface. Exports only. Zero host imports.
+/// The module computes. The page reads state from memory and draws.
+Package {
+    name: "bloodhook.web"
+    deps: [Dep { name: "bloodhook" }]
+    ffi: Ffi {
+        symbols: ["bh_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

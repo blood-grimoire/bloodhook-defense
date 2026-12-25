@@ -1,0 +1,2 @@
+/// `bloodhook`: the whole game except the browser. Lanes, waves, hooks, shots, economy, upgrades.
+Package { name: "bloodhook" }

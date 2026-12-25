@@ -1,0 +1,61 @@
+/// What the page may call. The module holds zero host imports.
+/// The page allocates one frame buffer with blood_alloc, hands the buffer
+/// to bh_state on each frame, and reads the flat state array from memory.
+namespace bloodhook.web
+
+/// Open a game and return the state handle. A seed of 0 takes the house seed.
+@export("bh_open")
+pub fn open(seed: u64) -> u64 {
+    std.hot.box_new<bloodhook.Game>(bloodhook.Game.new(seed))
+}
+
+/// Feed the aim point and the fire flag. Field coordinates run 0 to 100.
+@export("bh_input")
+pub fn input(h: u64, aim_x: f32, aim_y: f32, firing: u32) {
+    let .Some(w) = std.hot.try_box_take<bloodhook.Game>(h) else { return }
+    w.aim_x = aim_x
+    w.aim_y = aim_y
+    w.firing = firing != 0
+    std.hot.box_put<bloodhook.Game>(h, move w)
+}
+
+/// Advance the game by dt seconds. The core clamps the step.
+@export("bh_step")
+pub fn step(h: u64, dt: f32) {
+    let .Some(w) = std.hot.try_box_take<bloodhook.Game>(h) else { return }
+    w.update(dt)
+    std.hot.box_put<bloodhook.Game>(h, move w)
+}
+
+/// The start button, the next wave button, and the restart button.
+@export("bh_next")
+pub fn next(h: u64) {
+    let .Some(w) = std.hot.try_box_take<bloodhook.Game>(h) else { return }
+    w.next()
+    std.hot.box_put<bloodhook.Game>(h, move w)
+}
+
+/// Buy upgrade 0 damage, 1 fire rate, 2 slow field. The core enforces the rules.
+@export("bh_buy")
+pub fn buy(h: u64, which: u32) {
+    let .Some(w) = std.hot.try_box_take<bloodhook.Game>(h) else { return }
+    w.buy(which)
+    std.hot.box_put<bloodhook.Game>(h, move w)
+}
+
+/// Write the flat state frame into the caller buffer. Returns the float count.
+/// The call drains the sound queue into the frame, so the page reads each
+/// sound code exactly once. The page owns the beeps. The module stays silent.
+@export("bh_state")
+pub fn state(h: u64, mut buf: [f32]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<bloodhook.Game>(h) else { return 0 }
+    let frame = w.take_frame()
+    std.hot.box_put<bloodhook.Game>(h, move w)
+    let n = std.num.min(frame.len(), buf.len())
+    let i: u64 = 0
+    while i < n {
+        buf[i] = frame[i]
+        i = i + 1
+    }
+    n.to_u32()
+}

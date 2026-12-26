@@ -467,6 +467,13 @@ function drawOver() {
 // itself — the house still re-simulates before anything is written.
 let claimLog = [], runActive = false, lastClaim = null;
 let appliedConfig = null, appliedKey = null, bannerEl = null, claimEl = null;
+// The trail height (the sheet's events count) the applied config was
+// derived at. A claim carries it as its height (FORMAT D), so the
+// house verifies the config against the trail prefix of that height
+// instead of the trail as it stands at claim time — a sheet read
+// while a previous claim's entries were still landing is a prefix
+// sheet, and its config is honest at its own height.
+let appliedHeight = null;
 
 function readResult() {
   const n = X.bh_result(H, resPtr, 15);
@@ -499,9 +506,14 @@ function applySession() {
       appliedKey = key;
       appliedConfig = { class: s.class, ability: abilityName, level: s.level, STR: s.stats.STR, DEX: s.stats.DEX, VIT: s.stats.VIT, INT: s.stats.INT, WIS: s.stats.WIS, LUK: s.stats.LUK };
     }
+    // The freshest sheet carrying this same config also carries the
+    // height the config verifies at: track it even when the config
+    // itself did not change (an xp_gain that crosses no level line
+    // moves the height, not the config).
+    if (appliedConfig && Number.isFinite(Number(s.events))) appliedHeight = Number(s.events);
     showBanner(s, abilityName);
   } else {
-    if (appliedConfig) { X.bh_config_off(H); appliedConfig = null; appliedKey = null; }
+    if (appliedConfig) { X.bh_config_off(H); appliedConfig = null; appliedKey = null; appliedHeight = null; }
     hideBanner();
   }
 }
@@ -572,15 +584,26 @@ function submitHouseClaim(cbtn, cstat) {
   cbtn.disabled = true;
   cstat.textContent = "Asking the house to verify the run…";
   const xpBefore = (window.__sosSession && Number(window.__sosSession.xp)) || 0;
+  const eventsBefore = (window.__sosSession && Number(window.__sosSession.events)) || 0;
   const body = Object.assign({}, lastClaim, { session: hs.token, network: hs.network });
   fetch(HOUSE_BASE + "/claim", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   }).then((r) => r.json()).then((res) => {
+    // The refresh target, from the claim response's own numbers:
+    // the XP the sheet must reach, and the trail height the issued
+    // entries bring it to (FORMAT D convergence).
+    const issuedEntries = (res && Array.isArray(res.issued)) ? res.issued : [];
+    const issuedXp = issuedEntries.reduce((a, i) => a + (Number(i && i.xp) || 0), 0);
+    const targetFor = (xpAfter) => ({
+      xp: (xpAfter != null ? xpAfter
+        : ((res && res.xp_before != null ? res.xp_before : xpBefore) + issuedXp)),
+      events: eventsBefore + issuedEntries.length,
+    });
     if (res && res.verdict === "issued") {
       cstat.textContent = "Reward written to the ledger: XP " + res.xp_before + " → " + res.xp_after + " (level " + res.level_after + ").";
-      refreshSheet(hs, null);
+      refreshSheet(hs, targetFor(res.xp_after), cstat);
       return;
     }
     if (res && res.verdict === "verified-no-rewards") {
@@ -590,9 +613,10 @@ function submitHouseClaim(cbtn, cstat) {
     if (res && res.verdict === "pending") {
       // A queued reward is not a refusal and must not be submitted
       // again. The button stays down; the sheet is polled until the
-      // validated entries land in it.
+      // validated entries land in it — all of them, not just the
+      // first (the xp_gain validates before its boss_kill entries).
       cstat.textContent = "The house has sent the reward to the ledger, and the ledger has queued it. That is not a refusal — do not submit this claim again. Your sheet refreshes here as soon as the ledger validates it.";
-      refreshSheet(hs, xpBefore);
+      refreshSheet(hs, targetFor(null), cstat);
       return;
     }
     // A refusal wrote nothing, so the claim may be tried again.
@@ -606,31 +630,51 @@ function submitHouseClaim(cbtn, cstat) {
 
 // Refresh the shared session sheet from the house after a claim, so
 // the next run starts from the sheet as it now stands (a level gained
-// changes the config the next claim is checked against). With
-// xpBefore set, poll until the XP moves (a queued reward landing);
-// without it, refresh once.
-function refreshSheet(hs, xpBefore) {
+// changes the config the next claim is checked against). The refresh
+// CONVERGES (FORMAT D): with a target it polls until the sheet's XP
+// and event count reach the claim response's own totals — never a
+// single read, and never stopping at the first XP movement, either
+// of which can catch the trail mid-landing, when the xp_gain has
+// validated but its boss_kill entries are still landing one by one.
+// (The prefix gate at the house now forgives such a sheet, but the
+// sheet the game publishes should be the settled one.) Each read
+// installs only if it is no older than the sheet already held; on
+// timeout the best (fullest) read stands installed and the status
+// says the sheet may still be catching up. Without a target,
+// refresh once.
+function refreshSheet(hs, target, statusEl) {
   const read = () => fetch(HOUSE_BASE + "/sheet?address=" + encodeURIComponent(hs.address) +
       "&network=" + encodeURIComponent(hs.network || "mainnet"))
     .then((r) => r.json())
     .then((res) => {
-      if (!res || res.verdict !== "ok" || !res.sheet) return false;
+      if (!res || res.verdict !== "ok" || !res.sheet) return null;
       const sh = res.sheet;
-      window.__sosSession = { address: hs.address, name: sh.name, class: sh.class,
+      const sheet = { address: hs.address, name: sh.name, class: sh.class,
         xp: Number(sh.xp), level: Number(sh.level), stats: sh.stats,
         ability: sh.ability || "", events: Number(sh.events) };
-      applySession();
-      return true;
-    }).catch(() => false);
-  if (xpBefore === null || xpBefore === undefined) { read(); return; }
+      const cur = window.__sosSession;
+      if (!cur || sheet.events >= (Number(cur.events) || 0)) {
+        window.__sosSession = sheet;
+        applySession();
+      }
+      return sheet;
+    }).catch(() => null);
+  if (!target) { read(); return; }
   let tries = 0;
   const timer = setInterval(() => {
     tries++;
-    read().then((ok) => {
-      const xpNow = (window.__sosSession && Number(window.__sosSession.xp)) || 0;
-      if ((ok && xpNow !== xpBefore) || tries >= 40) clearInterval(timer);
+    read().then((sheet) => {
+      if (sheet && sheet.xp >= target.xp && sheet.events >= target.events) {
+        clearInterval(timer);
+        return;
+      }
+      if (tries >= 40) {
+        clearInterval(timer);
+        if (statusEl) statusEl.textContent += " The sheet may still be catching up with the ledger — it settles on its own; the Cartridge Loader shows the final sheet.";
+      }
     });
   }, 3000);
+  read();
 }
 
 // At run end: read the result values and build the claim (FORMAT A5).
@@ -641,7 +685,7 @@ function buildClaim() {
   const s = window.__sosSession || {};
   lastClaim = {
     v: 1, kind: "majorblood-claim", player: s.address, seed: SEED,
-    config: appliedConfig, steps: claimLog,
+    config: appliedConfig, height: appliedHeight, steps: claimLog,
     result: { score: Math.round(r[1]), waves_cleared: Math.round(r[3]), greens_docked: Math.round(r[4]), reds_killed: Math.round(r[5]), whales_killed: Math.round(r[6]) },
   };
   showClaimPanel(lastClaim);

@@ -35,7 +35,10 @@ const GOLD = "#c9a86a", CREAM = "#f5f0e6", CARDINAL = "#c1272d", BRIGHTRED = "#e
 const GREEN = "#37e08b", AMBER = "#ffd75e", MUTED = "#9b8f8b", PANEL = "#191c20";
 const MONO = 'Consolas, "Courier New", monospace';
 const SERIF = 'Georgia, "Times New Roman", serif';
-let X = null, H = 0n, bufPtr = 0, frame = new Float32Array(FRAME);
+let X = null, H = 0n, bufPtr = 0, resPtr = 0, frame = new Float32Array(FRAME);
+// The run seed is captured once at mount: it opens the game and it is the
+// seed a claim carries, so the house can re-simulate the exact run.
+const SEED = (Date.now() & 0xffffff) >>> 0;
 let aimX = 50, aimY = 30, firing = false, paused = false;
 let kbdAim = false, kbdX = 50, kbdY = 30;
 const keys = new Set();
@@ -451,6 +454,114 @@ function drawOver() {
   ctx.textAlign = "left";
 }
 
+// ---- the character session, the input log, and the claim ----------------------
+// SanguineOS may hand the game a session sheet on window.__sosSession:
+// {address, name, class, xp, level, ability, stats:{STR,DEX,VIT,INT,WIS,LUK},
+// events}. With a sheet, the core runs the character (FORMAT A4); without
+// one, the game is the vanilla game and no claim is built. Every core verb
+// the player fires is logged, so a finished run can be handed to the house
+// as a claim (FORMAT A5) and re-simulated exactly.
+let claimLog = [], runActive = false, lastClaim = null;
+let appliedConfig = null, appliedKey = null, bannerEl = null, claimEl = null;
+
+function readResult() {
+  const n = X.bh_result(H, resPtr, 15);
+  return new Float32Array(X.memory.buffer, resPtr, Math.min(n, 15));
+}
+
+function showBanner(s, abilityName) {
+  const host = win.querySelector(".blood-game");
+  if (!host) return;
+  if (!bannerEl) {
+    bannerEl = document.createElement("div");
+    bannerEl.style.cssText = "background:#191c20;color:#c9a86a;font-family:Consolas,'Courier New',monospace;font-size:12px;padding:6px 8px;text-align:center;letter-spacing:0.04em;border-bottom:1px solid #c9a86a;";
+    host.insertBefore(bannerEl, host.firstChild || null);
+  }
+  bannerEl.textContent = s.name + " — " + s.class + " · Level " + s.level + " · " + abilityName + (appliedConfig && appliedConfig.ability === "Shadowstep" ? " · SHIFT dashes" : "");
+  bannerEl.style.display = "";
+}
+function hideBanner() { if (bannerEl) bannerEl.style.display = "none"; }
+
+// Apply the session sheet to the core when it differs from what is applied.
+// Runs once after init and again at every run start.
+function applySession() {
+  const s = window.__sosSession;
+  if (s && s.stats) {
+    const abilityId = { Bulwark: 1, Shadowstep: 2, Ember: 3, Mend: 4 }[s.ability] || { Knight: 1, Rogue: 2, Mage: 3, Cleric: 4 }[s.class] || 0;
+    const abilityName = s.ability || { Knight: "Bulwark", Rogue: "Shadowstep", Mage: "Ember", Cleric: "Mend" }[s.class] || "None";
+    const key = JSON.stringify({ stats: s.stats, level: s.level, abilityId });
+    if (key !== appliedKey) {
+      X.bh_config(H, BigInt(s.stats.STR), BigInt(s.stats.DEX), BigInt(s.stats.VIT), BigInt(s.stats.INT), BigInt(s.stats.WIS), BigInt(s.stats.LUK), BigInt(s.level), abilityId);
+      appliedKey = key;
+      appliedConfig = { class: s.class, ability: abilityName, level: s.level, STR: s.stats.STR, DEX: s.stats.DEX, VIT: s.stats.VIT, INT: s.stats.INT, WIS: s.stats.WIS, LUK: s.stats.LUK };
+    }
+    showBanner(s, abilityName);
+  } else {
+    if (appliedConfig) { X.bh_config_off(H); appliedConfig = null; appliedKey = null; }
+    hideBanner();
+  }
+}
+
+function showClaimPanel(claim) {
+  const host = win.querySelector(".blood-game");
+  if (!host) return;
+  if (claimEl) { claimEl.remove(); claimEl = null; }
+  claimEl = document.createElement("div");
+  claimEl.style.cssText = "background:#191c20;color:#c9a86a;font-family:Consolas,'Courier New',monospace;font-size:12px;padding:8px;";
+  const status = document.createElement("div");
+  status.textContent = "Run complete — this claim is ready for the house.";
+  status.style.cssText = "text-align:center;padding-bottom:6px;";
+  const ta = document.createElement("textarea");
+  ta.readOnly = true; ta.rows = 5; ta.style.width = "100%";
+  ta.value = JSON.stringify(claim);
+  const btn = document.createElement("button");
+  btn.textContent = "Select claim";
+  btn.addEventListener("click", () => ta.select());
+  claimEl.appendChild(status); claimEl.appendChild(ta); claimEl.appendChild(btn);
+  const help = host.querySelector(".bg-help");
+  if (help && help.parentNode) help.parentNode.insertBefore(claimEl, help.nextSibling || null);
+  else host.appendChild(claimEl);
+}
+function hideClaimPanel() { if (claimEl) { claimEl.remove(); claimEl = null; } }
+
+// At run end: read the result values and build the claim (FORMAT A5).
+// No character applied, no claim — the vanilla game stays vanilla.
+function buildClaim() {
+  if (!appliedConfig) { lastClaim = null; return; }
+  const r = readResult();
+  const s = window.__sosSession || {};
+  lastClaim = {
+    v: 1, kind: "majorblood-claim", player: s.address, seed: SEED,
+    config: appliedConfig, steps: claimLog,
+    result: { score: Math.round(r[1]), waves_cleared: Math.round(r[3]), greens_docked: Math.round(r[4]), reds_killed: Math.round(r[5]), whales_killed: Math.round(r[6]) },
+  };
+  showClaimPanel(lastClaim);
+}
+
+// The logged verbs. Every bh_next / bh_buy call site goes through these.
+function logNext() {
+  const ph = frame[0];
+  if (ph === 0 || ph === 3) {
+    applySession();
+    claimLog = [];
+    runActive = true;
+    lastClaim = null;
+    hideClaimPanel();
+    claimLog.push("n");
+  } else if (ph === 2) {
+    claimLog.push("n");
+  }
+  X.bh_next(H);
+}
+function logBuy(which) {
+  claimLog.push(["b", which]);
+  X.bh_buy(H, which);
+}
+function logDash() {
+  if (runActive) claimLog.push("d");
+  X.bh_dash(H);
+}
+
 // ---- input ----------------------------------------------------------------------
 function toVirtual(e) {
   const r = canvas.getBoundingClientRect();
@@ -467,14 +578,14 @@ canvas.addEventListener("pointerdown", (e) => {
   wakeAudio();
   const v = toVirtual(e); kbdAim = false; setAim(v.x, v.y - HUD);
   const phase = frame[0];
-  if (phase === 0) { X.bh_next(H); return; }
-  if (phase === 3) { if (performance.now() - overAt > 700) X.bh_next(H); return; }
+  if (phase === 0) { logNext(); return; }
+  if (phase === 3) { if (performance.now() - overAt > 700) logNext(); return; }
   if (phase === 2) {
     const cy = v.y - HUD;
     for (const c of CARDS) {
-      if (v.x >= c.x && v.x <= c.x + 28 && cy >= CARD_Y && cy <= CARD_Y + CARD_H) { X.bh_buy(H, c.which); return; }
+      if (v.x >= c.x && v.x <= c.x + 28 && cy >= CARD_Y && cy <= CARD_Y + CARD_H) { logBuy(c.which); return; }
     }
-    if (v.x >= NEXT.x && v.x <= NEXT.x + NEXT.w && cy >= NEXT.y && cy <= NEXT.y + NEXT.h) { X.bh_next(H); return; }
+    if (v.x >= NEXT.x && v.x <= NEXT.x + NEXT.w && cy >= NEXT.y && cy <= NEXT.y + NEXT.h) { logNext(); return; }
     return;
   }
   firing = true;
@@ -487,10 +598,11 @@ function onKeyDown(e) {
   if (!win.classList.contains("active")) return;
   if (e.code === "KeyP" || e.code === "Escape") { paused = !paused; return; }
   keys.add(e.code);
+  if (e.code === "ShiftLeft" || e.code === "ShiftRight") logDash();
   if (e.code === "Enter") {
     const phase = frame[0];
-    if (phase === 0 || phase === 2) X.bh_next(H);
-    else if (phase === 3 && performance.now() - overAt > 700) X.bh_next(H);
+    if (phase === 0 || phase === 2) logNext();
+    else if (phase === 3 && performance.now() - overAt > 700) logNext();
   }
   if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) e.preventDefault();
 }
@@ -520,8 +632,8 @@ function tick(now) {
   const ms = now - prev; prev = now;
   if (!X) return;
   const dt = Math.min(ms / 1000, 0.05);
-  // keyboard aim and fire
-  const spd = 62 * dt;
+  // keyboard aim and fire; DEX speeds the sight while a character is applied
+  const spd = 62 * dt * (appliedConfig ? (0.85 + 0.025 * appliedConfig.DEX) : 1);
   let used = false;
   if (keys.has("ArrowLeft") || keys.has("KeyA")) { kbdX -= spd; used = true; }
   if (keys.has("ArrowRight") || keys.has("KeyD")) { kbdX += spd; used = true; }
@@ -531,10 +643,17 @@ function tick(now) {
   if (kbdAim) setAim(kbdX, kbdY);
   const keyFire = keys.has("KeyJ") || keys.has("KeyK") || keys.has("Space");
   if (!paused) {
+    // bh_result does not drain anything, so it gives the true phase the
+    // core is in before this step — the frame still shows last tick's.
+    const phaseBefore = readResult()[0];
     X.bh_input(H, aimX, aimY, firing || keyFire ? 1 : 0);
     X.bh_step(H, dt);
+    if (runActive && (phaseBefore === 1 || phaseBefore === 2)) {
+      claimLog.push(["s", Math.fround(dt), Math.fround(aimX), Math.fround(aimY), (firing || keyFire) ? 1 : 0]);
+    }
     const n = X.bh_state(H, bufPtr, FRAME);
     frame = new Float32Array(X.memory.buffer, bufPtr, Math.min(n, FRAME));
+    if (runActive && frame[0] === 3) { runActive = false; buildClaim(); }
     // sound codes ride in the frame
     const sc = Math.min(frame[30], 8);
     for (let i = 0; i < sc; i++) beep(frame[32 + i]);
@@ -559,9 +678,11 @@ function tick(now) {
     const { instance } = await WebAssembly.instantiate(bytes, {});
     X = instance.exports;
     X.__wasm_call_ctors && X.__wasm_call_ctors();
-    H = X.bh_open(BigInt(Date.now() & 0xffffff));
+    H = X.bh_open(BigInt(SEED));
     bufPtr = X.blood_alloc(FRAME * 4, 4) >>> 0;
-    win._bloodhook = { X, H, frame: () => frame, stop: teardown };
+    resPtr = X.blood_alloc(15 * 4, 4) >>> 0;
+    applySession();
+    win._bloodhook = { X, H, frame: () => frame, stop: teardown, claim: () => lastClaim, result: () => Array.from(readResult()), appliedConfig: () => appliedConfig, seed: SEED };
     requestAnimationFrame((t) => { prev = t; tick(t); });
   } catch (e) {
     ctx.fillStyle = BRIGHTRED; ctx.font = "bold 20px Consolas, monospace";

@@ -43,6 +43,47 @@ pub fn buy(h: u64, which: u32) {
     std.hot.box_put<bloodhook.Game>(h, move w)
 }
 
+/// Attach a character (FORMAT A4): the six stats and the level as u64, the
+/// ability as u32 (0 none, 1 Bulwark, 2 Shadowstep, 3 Ember, 4 Mend).
+@export("bh_config")
+pub fn config(h: u64, v_str: u64, v_dex: u64, v_vit: u64, v_int: u64, v_wis: u64, v_luk: u64, v_level: u64, v_ability: u32) {
+    let .Some(w) = std.hot.try_box_take<bloodhook.Game>(h) else { return }
+    w.config_character(v_str, v_dex, v_vit, v_int, v_wis, v_luk, v_level, v_ability)
+    std.hot.box_put<bloodhook.Game>(h, move w)
+}
+
+/// Detach the character. The game runs characterless again.
+@export("bh_config_off")
+pub fn config_off(h: u64) {
+    let .Some(w) = std.hot.try_box_take<bloodhook.Game>(h) else { return }
+    w.clear_character()
+    std.hot.box_put<bloodhook.Game>(h, move w)
+}
+
+/// The Shadowstep dash verb. The core enforces phase, ability, and cooldown.
+@export("bh_dash")
+pub fn dash(h: u64) {
+    let .Some(w) = std.hot.try_box_take<bloodhook.Game>(h) else { return }
+    w.dash()
+    std.hot.box_put<bloodhook.Game>(h, move w)
+}
+
+/// Write the 15 result values into the caller buffer. Returns 15.
+/// Same buffer pattern as bh_state; the values never drain anything.
+@export("bh_result")
+pub fn result(h: u64, mut buf: [f32]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<bloodhook.Game>(h) else { return 0 }
+    let vals = w.result_values()
+    std.hot.box_put<bloodhook.Game>(h, move w)
+    let n = std.num.min(vals.len(), buf.len())
+    let i: u64 = 0
+    while i < n {
+        buf[i] = vals[i]
+        i = i + 1
+    }
+    n.to_u32()
+}
+
 /// Write the flat state frame into the caller buffer. Returns the float count.
 /// The call drains the sound queue into the frame, so the page reads each
 /// sound code exactly once. The page owns the beeps. The module stays silent.

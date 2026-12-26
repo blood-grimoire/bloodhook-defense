@@ -35,7 +35,11 @@ global.cancelAnimationFrame = (id) => rafQ.delete(id);
 
 const mountBloodhook = new Function(payload + '\nreturn mountBloodhook;')();
 mountBloodhook(win);
-for (let i = 0; i < 20 && !win._bloodhook; i++) await new Promise((r) => setImmediate(r));
+// Wall-clock wait, not a setImmediate count: the module grew (character
+// sync), and wasm compilation time varies with machine load — a fixed loop
+// count flaked ~1 in 5 runs while init itself never failed.
+const initDeadline = Date.now() + 5000;
+while (!win._bloodhook && Date.now() < initDeadline) await new Promise((r) => setImmediate(r));
 if (!win._bloodhook) throw new Error('init did not complete');
 const X = win._bloodhook.X;
 console.log('exports present:', ['bh_open','bh_next','bh_buy','bh_input','bh_step','bh_state','blood_alloc'].every((k) => typeof X[k] === 'function'));

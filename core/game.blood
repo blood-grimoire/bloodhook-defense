@@ -23,6 +23,7 @@ pub const EV_WAVE_CLEAN: u32 = 3
 pub const EV_WAVE_MESSY: u32 = 4
 pub const EV_OVER: u32 = 5
 pub const EV_WHALE_DOWN: u32 = 6
+pub const EV_SHIELD: u32 = 7
 
 /// Sound event codes. The host plays one beep per code.
 pub const SFX_SHOT: u32 = 1
@@ -34,6 +35,7 @@ pub const SFX_BUY: u32 = 6
 pub const SFX_WAVE: u32 = 7
 pub const SFX_OVER: u32 = 8
 pub const SFX_WHALE_DOWN: u32 = 9
+pub const SFX_SHIELD: u32 = 10
 
 /// The field is 100 by 100 units. The base line sits at y 94.
 pub const BASE_Y: f32 = 94.0
@@ -61,6 +63,8 @@ pub struct Hook {
     pub speed: f32
     pub sway: f32
     pub dead: bool
+    pub burn_t: f32
+    pub burn_dps: f32
 }
 
 @derive(Copy)
@@ -105,6 +109,24 @@ pub struct Game {
     pub total_spent: u64
     pub wave_leaks: u32
     pub wave_demerits: u32
+    /// The character (FORMAT A4). Every character effect applies only while
+    /// char_on is set; the characterless path is the original game, byte for
+    /// byte, and consumes no extra randomness.
+    pub char_on: bool
+    pub c_str: u64
+    pub c_dex: u64
+    pub c_vit: u64
+    pub c_int: u64
+    pub c_wis: u64
+    pub c_luk: u64
+    pub c_level: u64
+    /// 0 none, 1 Bulwark, 2 Shadowstep, 3 Ember, 4 Mend.
+    pub ability: u32
+    pub shield_charges: u32
+    pub shield_timer: f32
+    pub dash_cd: f32
+    pub waves_cleared: u32
+    pub whales_killed: u64
     rng_state: u64
 }
 
@@ -165,14 +187,65 @@ pub fn Game.new(seed: u64) -> Game {
         total_spent: 0,
         wave_leaks: 0,
         wave_demerits: 0,
+        char_on: false,
+        c_str: 0,
+        c_dex: 0,
+        c_vit: 0,
+        c_int: 0,
+        c_wis: 0,
+        c_luk: 0,
+        c_level: 0,
+        ability: 0,
+        shield_charges: 0,
+        shield_timer: 0.0,
+        dash_cd: 0.0,
+        waves_cleared: 0,
+        whales_killed: 0,
         rng_state: if seed == 0 { 0xB100D5EED } else { seed },
     }
+}
+
+/// Attach a character to the game (FORMAT A4). Stats are the session sheet
+/// stats, level the sheet level, ability 1 Bulwark, 2 Shadowstep, 3 Ember,
+/// 4 Mend (0 none). Effects land at the next run reset.
+pub fn Game.config_character(mut g: Game, v_str: u64, v_dex: u64, v_vit: u64, v_int: u64, v_wis: u64, v_luk: u64, v_level: u64, v_ability: u32) {
+    g.char_on = true
+    g.c_str = v_str
+    g.c_dex = v_dex
+    g.c_vit = v_vit
+    g.c_int = v_int
+    g.c_wis = v_wis
+    g.c_luk = v_luk
+    g.c_level = v_level
+    g.ability = v_ability
+}
+
+/// Detach the character. The game runs exactly as the characterless game.
+pub fn Game.clear_character(mut g: Game) {
+    g.char_on = false
+    g.ability = 0
+}
+
+/// Bulwark shield capacity: 1 + INT/12 charges while Bulwark is the ability.
+priv fn Game.shield_max(g: Game) -> u32 {
+    if g.ability == 1 { (1 + g.c_int / 12).to_u32() } else { 0 }
+}
+
+/// Bulwark re-arm seconds: max(45 - WIS, 20). The WIS subtraction is guarded.
+priv fn Game.shield_rearm(g: Game) -> f32 {
+    if g.c_wis >= 45 { 20.0 } else { std.num.max((45 - g.c_wis).to_f32(), 20.0) }
 }
 
 priv fn Game.reset_run(mut g: Game) {
     g.money = 0
     g.score = 0
+    g.full_health = if g.char_on { 80.0 + 2.0 * g.c_vit.to_f32() } else { 100.0 }
     g.health = g.full_health
+    g.shield_charges = if g.char_on { g.shield_max() } else { 0 }
+    g.shield_timer = g.shield_rearm()
+    g.dash_cd = 0.0
+    g.waves_cleared = 0
+    g.whales_killed = 0
     g.demerits = 0
     g.dmg_level = 0
     g.rate_level = 0
@@ -253,16 +326,16 @@ priv fn Game.spawn_one_in(mut g: Game, lane: u32) {
     if roll < g.red_pct() {
         // A red hook: over the limit, or junk with no readable amount.
         if g.wave >= 2 && g.rng_below(5) == 0 {
-            g.hooks.push(Hook { lane, x, y: -4.0, kind: KIND_RED, junk: true, amount: 0, hp: 1.0, full_hp: 1.0, speed, sway, dead: false })
+            g.hooks.push(Hook { lane, x, y: -4.0, kind: KIND_RED, junk: true, amount: 0, hp: 1.0, full_hp: 1.0, speed, sway, dead: false, burn_t: 0.0, burn_dps: 0.0 })
         } else {
             let amount = 101 + g.rng_below(250)
             let hp = (1 + amount / 100).to_f32()
-            g.hooks.push(Hook { lane, x, y: -4.0, kind: KIND_RED, junk: false, amount, hp, full_hp: hp, speed, sway, dead: false })
+            g.hooks.push(Hook { lane, x, y: -4.0, kind: KIND_RED, junk: false, amount, hp, full_hp: hp, speed, sway, dead: false, burn_t: 0.0, burn_dps: 0.0 })
         }
     } else {
         // A green hook: at or below the limit, by construction. The S4 rule.
         let amount = 10 + g.rng_below(91)
-        g.hooks.push(Hook { lane, x, y: -4.0, kind: KIND_GREEN, junk: false, amount, hp: 1.0, full_hp: 1.0, speed, sway, dead: false })
+        g.hooks.push(Hook { lane, x, y: -4.0, kind: KIND_GREEN, junk: false, amount, hp: 1.0, full_hp: 1.0, speed, sway, dead: false, burn_t: 0.0, burn_dps: 0.0 })
     }
 }
 
@@ -276,7 +349,7 @@ priv fn Game.spawn_whale_in(mut g: Game, lane: u32) {
     let amount = 500 + g.rng_below(401)
     let hp = 12.0 + g.wave.to_f32()
     let speed = g.base_speed() * 0.45
-    g.hooks.push(Hook { lane, x, y: -6.0, kind: KIND_WHALE, junk: false, amount, hp, full_hp: hp, speed, sway: 0.0, dead: false })
+    g.hooks.push(Hook { lane, x, y: -6.0, kind: KIND_WHALE, junk: false, amount, hp, full_hp: hp, speed, sway: 0.0, dead: false, burn_t: 0.0, burn_dps: 0.0 })
 }
 
 priv fn Game.spawn_step(mut g: Game, dt: f32) {
@@ -311,9 +384,34 @@ priv fn Game.spawn_step(mut g: Game, dt: f32) {
 
 // ---- combat -----------------------------------------------------------------
 
-priv fn Game.damage(g: Game) -> f32 { 1.0 + g.dmg_level.to_f32() }
+pub fn Game.damage(g: Game) -> f32 {
+    (if g.char_on { 0.6 + 0.04 * g.c_str.to_f32() } else { 1.0 }) + g.dmg_level.to_f32()
+}
 
-priv fn Game.fire_rate(g: Game) -> f32 { 3.0 + 1.5 * g.rate_level.to_f32() }
+pub fn Game.fire_rate(g: Game) -> f32 {
+    (3.0 + 1.5 * g.rate_level.to_f32()) * (if g.char_on { 0.85 + 0.025 * g.c_dex.to_f32() } else { 1.0 })
+}
+
+/// The keyboard sight speed factor (FORMAT A4, DEX). The host multiplies its
+/// sight speed by this; the core exposes it through the result values.
+pub fn Game.speed_mult(g: Game) -> f32 {
+    if g.char_on { 0.85 + 0.025 * g.c_dex.to_f32() } else { 1.0 }
+}
+
+/// Critical chance in percent (FORMAT A4, LUK). Zero while characterless, so
+/// the characterless path never rolls for a crit.
+pub fn Game.crit_pct(g: Game) -> u64 {
+    if g.char_on { 2 + g.c_luk } else { 0 }
+}
+
+/// Shadowstep: the dash verb. Play phase, character with Shadowstep, off
+/// cooldown: the sight jumps to the opposite lane and the cooldown starts.
+pub fn Game.dash(mut g: Game) {
+    if g.phase == PHASE_PLAY && g.char_on && g.ability == 2 && g.dash_cd <= 0.0 {
+        g.aim_x = if g.aim_x < 50.0 { 70.0 } else { 30.0 }
+        g.dash_cd = std.num.max(10.0 - g.c_wis.to_f32() / 2.0, 4.0)
+    }
+}
 
 /// The speed factor inside the slow field. 1.0 outside the field or at level 0.
 priv fn Game.slow_factor(g: Game, y: f32) -> f32 {
@@ -351,6 +449,7 @@ priv fn Game.resolve_kill(mut g: Game, hk: Hook) {
         g.note_event(EV_GREEN_SHOT)
     } else if hk.kind == KIND_WHALE {
         g.reds_killed = g.reds_killed + 1
+        g.whales_killed = g.whales_killed + 1
         g.score = g.score + 150 + hk.amount / 10
         g.sfx.push(SFX_WHALE_DOWN)
         g.note_event(EV_WHALE_DOWN)
@@ -364,12 +463,22 @@ priv fn Game.resolve_kill(mut g: Game, hk: Hook) {
 /// A hook reached the base line. Greens dock and pay. Reds cost health.
 priv fn Game.resolve_dock(mut g: Game, hk: Hook) {
     if hk.kind == KIND_GREEN {
-        g.money = g.money + hk.amount
-        g.total_earned = g.total_earned + hk.amount
+        // LUK pay bonus (FORMAT A4): amount + floor(amount * LUK / 100).
+        let pay = hk.amount + if g.char_on { hk.amount * g.c_luk / 100 } else { 0 }
+        g.money = g.money + pay
+        g.total_earned = g.total_earned + pay
         g.greens_docked = g.greens_docked + 1
         g.score = g.score + 5
         g.sfx.push(SFX_DOCK)
     } else {
+        // Bulwark (FORMAT A4): a charged shield eats a red or whale dock —
+        // no damage, and the dock does not count as a leak.
+        if g.char_on && g.ability == 1 && g.shield_charges > 0 {
+            g.shield_charges = g.shield_charges - 1
+            g.sfx.push(SFX_SHIELD)
+            g.note_event(EV_SHIELD)
+            return
+        }
         let dmg = if hk.kind == KIND_WHALE { 30.0 } else { 8.0 + (hk.amount / 25).to_f32() }
         g.health = g.health - dmg
         g.reds_leaked = g.reds_leaked + 1
@@ -417,10 +526,45 @@ pub fn Game.update(mut g: Game, dt: f32) {
             let ny = hk.y + hk.speed * g.slow_factor(hk.y) * step
             let base_x = if hk.lane == 0 { LANE_LEFT } else { LANE_RIGHT }
             let nx = base_x + 1.5 * std.f32.sin(hk.sway + ny * 0.08)
-            moved.push(Hook { lane: hk.lane, x: nx, y: ny, kind: hk.kind, junk: hk.junk, amount: hk.amount, hp: hk.hp, full_hp: hk.full_hp, speed: hk.speed, sway: hk.sway, dead: false })
+            moved.push(Hook { lane: hk.lane, x: nx, y: ny, kind: hk.kind, junk: hk.junk, amount: hk.amount, hp: hk.hp, full_hp: hk.full_hp, speed: hk.speed, sway: hk.sway, dead: false, burn_t: hk.burn_t, burn_dps: hk.burn_dps })
         }
     }
     g.hooks = moved
+
+    // Ember burn (FORMAT A4): burning hooks take damage over time, after
+    // they descend and before shots land. A burn kill resolves like a shot
+    // kill. Characterless hooks never burn, so this loop is inert for them.
+    let bi: u64 = 0
+    while bi < g.hooks.len() {
+        let bhk = g.hooks[bi]
+        if !bhk.dead && bhk.burn_t > 0.0 {
+            let nh = bhk.hp - bhk.burn_dps * step
+            g.hooks[bi].hp = nh
+            g.hooks[bi].burn_t = bhk.burn_t - step
+            if nh <= 0.0 {
+                g.hooks[bi].dead = true
+                g.resolve_kill(bhk)
+            }
+        }
+        bi = bi + 1
+    }
+
+    // Mend (FORMAT A4): the hull regenerates during play.
+    if g.char_on && g.ability == 4 {
+        g.health = std.num.min(g.full_health, g.health + (0.15 + 0.04 * g.c_int.to_f32()) * step)
+    }
+
+    // Bulwark re-arm (FORMAT A4): one charge returns per re-arm interval.
+    if g.char_on && g.ability == 1 && g.shield_charges < g.shield_max() {
+        g.shield_timer = g.shield_timer - step
+        if g.shield_timer <= 0.0 {
+            g.shield_charges = g.shield_charges + 1
+            g.shield_timer = g.shield_rearm()
+        }
+    }
+
+    // The Shadowstep cooldown runs down during play.
+    if g.dash_cd > 0.0 { g.dash_cd = g.dash_cd - step }
 
     // Shots meet hooks. The first hook on the line takes the shot.
     let si: u64 = 0
@@ -445,8 +589,19 @@ pub fn Game.update(mut g: Game, dt: f32) {
         }
         if found {
             let hk = g.hooks[hit]
-            let nh = hk.hp - g.damage()
+            let dmg = g.damage()
+            // The crit roll happens only when a crit chance exists, so the
+            // characterless path consumes no extra randomness (FORMAT A4).
+            if g.crit_pct() > 0 {
+                if g.rng_below(100) < g.crit_pct() { dmg = dmg * 2.0 }
+            }
+            let nh = hk.hp - dmg
             g.hooks[hit].hp = nh
+            // Ember (FORMAT A4): a hit ignites the hook for 3 seconds.
+            if g.char_on && g.ability == 3 {
+                g.hooks[hit].burn_t = 3.0
+                g.hooks[hit].burn_dps = 0.2 + 0.05 * g.c_int.to_f32()
+            }
             g.shots[si].spent = true
             if nh <= 0.0 {
                 g.hooks[hit].dead = true
@@ -477,6 +632,7 @@ pub fn Game.update(mut g: Game, dt: f32) {
     // The wave ends when the sky is empty and the spawn queue is empty.
     if g.phase == PHASE_PLAY && g.to_spawn == 0 && g.hooks.len() == 0 {
         g.phase = PHASE_SHOP
+        g.waves_cleared = g.waves_cleared + 1
         g.firing = false
         if g.wave_leaks == 0 && g.wave_demerits == 0 {
             g.score = g.score + 50
@@ -513,6 +669,32 @@ pub fn Game.buy(mut g: Game, which: u32) {
     g.total_spent = g.total_spent + p
     if which == 0 { g.dmg_level = g.dmg_level + 1 } else if which == 1 { g.rate_level = g.rate_level + 1 } else { g.slow_level = g.slow_level + 1 }
     g.sfx.push(SFX_BUY)
+}
+
+// ---- the result values ----------------------------------------------------------
+
+/// The 15 claim/result values (FORMAT A5), in order: phase, score, wave,
+/// waves_cleared, greens_docked, reds_killed, whales_killed, health,
+/// full_health, damage, fire_rate, speed_mult, crit_pct, ability,
+/// shield_charges. The embed host reads these at run end for the claim.
+pub fn Game.result_values(g: Game) -> Vec<f32> {
+    let out: Vec<f32> = []
+    out.push(g.phase.to_f32())
+    out.push(g.score.to_f32())
+    out.push(g.wave.to_f32())
+    out.push(g.waves_cleared.to_f32())
+    out.push(g.greens_docked.to_f32())
+    out.push(g.reds_killed.to_f32())
+    out.push(g.whales_killed.to_f32())
+    out.push(g.health)
+    out.push(g.full_health)
+    out.push(g.damage())
+    out.push(g.fire_rate())
+    out.push(g.speed_mult())
+    out.push(g.crit_pct().to_f32())
+    out.push(g.ability.to_f32())
+    out.push(g.shield_charges.to_f32())
+    out
 }
 
 // ---- the state frame ------------------------------------------------------------

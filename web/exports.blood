@@ -68,6 +68,15 @@ pub fn dash(h: u64) {
     std.hot.box_put<bloodhook.Game>(h, move w)
 }
 
+/// The retire verb: the player ends the run on purpose, from play or
+/// the shop. The core enforces the phase; the tallies stand as they are.
+@export("bh_retire")
+pub fn retire(h: u64) {
+    let .Some(w) = std.hot.try_box_take<bloodhook.Game>(h) else { return }
+    w.retire()
+    std.hot.box_put<bloodhook.Game>(h, move w)
+}
+
 /// Write the 15 result values into the caller buffer. Returns 15.
 /// Same buffer pattern as bh_state; the values never drain anything.
 @export("bh_result")

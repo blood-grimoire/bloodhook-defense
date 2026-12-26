@@ -460,7 +460,11 @@ function drawOver() {
 // events}. With a sheet, the core runs the character (FORMAT A4); without
 // one, the game is the vanilla game and no claim is built. Every core verb
 // the player fires is logged, so a finished run can be handed to the house
-// as a claim (FORMAT A5) and re-simulated exactly.
+// as a claim (FORMAT A5) and re-simulated exactly. The retire verb ("r")
+// ends a run on purpose into the same claim. And when the loader's
+// front-door proof stands on window.__sosHouseSession for the same
+// address, the claim panel offers to carry the claim to the house
+// itself — the house still re-simulates before anything is written.
 let claimLog = [], runActive = false, lastClaim = null;
 let appliedConfig = null, appliedKey = null, bannerEl = null, claimEl = null;
 
@@ -518,11 +522,116 @@ function showClaimPanel(claim) {
   btn.textContent = "Select claim";
   btn.addEventListener("click", () => ta.select());
   claimEl.appendChild(status); claimEl.appendChild(ta); claimEl.appendChild(btn);
+  // With a live house session for this claim's own address (the
+  // loader's front-door proof, handed over in page memory), the run
+  // can be claimed right here. The house still re-simulates; the
+  // button only saves the copy-paste trip to the Cartridge Loader.
+  const hs = houseSessionFor(claim);
+  if (hs) {
+    const row = document.createElement("div");
+    row.style.cssText = "text-align:center;padding-top:8px;";
+    const cbtn = document.createElement("button");
+    cbtn.textContent = "Claim XP from the house";
+    cbtn.style.cssText = "background:#450a12;color:#f5f0e6;border:1px solid #c9a86a;font-family:Consolas,'Courier New',monospace;font-size:12px;padding:5px 12px;cursor:pointer;letter-spacing:0.04em;";
+    const cstat = document.createElement("div");
+    cstat.style.cssText = "padding-top:6px;text-align:center;";
+    cbtn.addEventListener("click", () => submitHouseClaim(cbtn, cstat));
+    row.appendChild(cbtn);
+    claimEl.appendChild(row);
+    claimEl.appendChild(cstat);
+  }
   const help = host.querySelector(".bg-help");
   if (help && help.parentNode) help.parentNode.insertBefore(claimEl, help.nextSibling || null);
   else host.appendChild(claimEl);
 }
 function hideClaimPanel() { if (claimEl) { claimEl.remove(); claimEl = null; } }
+
+// ---- the house session hand-off -------------------------------------------------
+// After a front-door proof, the Cartridge Loader publishes the house
+// session on window.__sosHouseSession: {token, address, network}.
+// Page memory only: this host reads it at panel build and again at
+// click time, never copies it anywhere, never stores it; it dies with
+// the page, exactly as it does in the loader. It is read only inside
+// the SanguineOS desktop — a standalone page has no loader and no
+// hand-off, and its claim path stays the copy-paste one.
+const HOUSE_BASE = "https://house.bloodgrimoire.com";
+function houseSessionFor(claim) {
+  const hs = window.__sosHouseSession;
+  if (!hs || !hs.token || !hs.address || !claim) return null;
+  if (hs.address !== claim.player) return null;
+  return hs;
+}
+
+function submitHouseClaim(cbtn, cstat) {
+  const hs = houseSessionFor(lastClaim);
+  if (!hs) {
+    cstat.textContent = "The house session is gone — prove the wallet in the Cartridge Loader again, then claim from the Loader.";
+    cbtn.disabled = true;
+    return;
+  }
+  cbtn.disabled = true;
+  cstat.textContent = "Asking the house to verify the run…";
+  const xpBefore = (window.__sosSession && Number(window.__sosSession.xp)) || 0;
+  const body = Object.assign({}, lastClaim, { session: hs.token, network: hs.network });
+  fetch(HOUSE_BASE + "/claim", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }).then((r) => r.json()).then((res) => {
+    if (res && res.verdict === "issued") {
+      cstat.textContent = "Reward written to the ledger: XP " + res.xp_before + " → " + res.xp_after + " (level " + res.level_after + ").";
+      refreshSheet(hs, null);
+      return;
+    }
+    if (res && res.verdict === "verified-no-rewards") {
+      cstat.textContent = "The house verified the run — it earned no reward entries.";
+      return;
+    }
+    if (res && res.verdict === "pending") {
+      // A queued reward is not a refusal and must not be submitted
+      // again. The button stays down; the sheet is polled until the
+      // validated entries land in it.
+      cstat.textContent = "The house has sent the reward to the ledger, and the ledger has queued it. That is not a refusal — do not submit this claim again. Your sheet refreshes here as soon as the ledger validates it.";
+      refreshSheet(hs, xpBefore);
+      return;
+    }
+    // A refusal wrote nothing, so the claim may be tried again.
+    cbtn.disabled = false;
+    cstat.textContent = "The house refused: " + ((res && res.reason) || "the claim could not be verified") + ".";
+  }).catch(() => {
+    cbtn.disabled = false;
+    cstat.textContent = "The house did not answer. The claim above still stands — try again, or copy it to the Cartridge Loader.";
+  });
+}
+
+// Refresh the shared session sheet from the house after a claim, so
+// the next run starts from the sheet as it now stands (a level gained
+// changes the config the next claim is checked against). With
+// xpBefore set, poll until the XP moves (a queued reward landing);
+// without it, refresh once.
+function refreshSheet(hs, xpBefore) {
+  const read = () => fetch(HOUSE_BASE + "/sheet?address=" + encodeURIComponent(hs.address) +
+      "&network=" + encodeURIComponent(hs.network || "mainnet"))
+    .then((r) => r.json())
+    .then((res) => {
+      if (!res || res.verdict !== "ok" || !res.sheet) return false;
+      const sh = res.sheet;
+      window.__sosSession = { address: hs.address, name: sh.name, class: sh.class,
+        xp: Number(sh.xp), level: Number(sh.level), stats: sh.stats,
+        ability: sh.ability || "", events: Number(sh.events) };
+      applySession();
+      return true;
+    }).catch(() => false);
+  if (xpBefore === null || xpBefore === undefined) { read(); return; }
+  let tries = 0;
+  const timer = setInterval(() => {
+    tries++;
+    read().then((ok) => {
+      const xpNow = (window.__sosSession && Number(window.__sosSession.xp)) || 0;
+      if ((ok && xpNow !== xpBefore) || tries >= 40) clearInterval(timer);
+    });
+  }, 3000);
+}
 
 // At run end: read the result values and build the claim (FORMAT A5).
 // No character applied, no claim — the vanilla game stays vanilla.
@@ -560,6 +669,46 @@ function logBuy(which) {
 function logDash() {
   if (runActive) claimLog.push("d");
   X.bh_dash(H);
+}
+// Retire ends the run on purpose, from play or the shop. It is a core
+// verb and a log entry ("r"), never a host-side truncation: the house
+// replay applies the same verb at the same point in the log and lands
+// on the same tallies. The claim is built by the usual phase-3 path.
+function logRetire() {
+  if (!runActive) return;
+  const ph = frame[0];
+  if (ph !== 1 && ph !== 2) return;
+  if (paused) paused = false;
+  claimLog.push("r");
+  X.bh_retire(H);
+}
+
+// ---- the retire bar -------------------------------------------------------------
+// A visible control during a character run, in play and in the shop.
+// Characterless runs never see it: with no character there is no claim
+// to bank, and the vanilla game stays exactly the vanilla game.
+let retireEl = null;
+function ensureRetireBar() {
+  if (retireEl) return;
+  const host = win.querySelector(".blood-game");
+  if (!host) return;
+  retireEl = document.createElement("div");
+  retireEl.style.cssText = "display:none;background:#191c20;padding:6px 8px;text-align:center;border-bottom:1px solid #4a4f58;";
+  const btn = document.createElement("button");
+  btn.textContent = "Retire run — end here and claim this run";
+  btn.style.cssText = "background:#450a12;color:#f5f0e6;border:1px solid #c9a86a;font-family:Consolas,'Courier New',monospace;font-size:12px;padding:5px 12px;cursor:pointer;letter-spacing:0.04em;";
+  btn.addEventListener("click", () => logRetire());
+  retireEl.appendChild(btn);
+  const stage = host.querySelector(".bg-stage");
+  if (stage && stage.parentNode === host) host.insertBefore(retireEl, stage);
+  else if (host.firstChild) host.insertBefore(retireEl, host.firstChild.nextSibling || null);
+  else host.appendChild(retireEl);
+}
+function syncRetireBar() {
+  ensureRetireBar();
+  if (!retireEl) return;
+  const show = runActive && !!appliedConfig && (frame[0] === 1 || frame[0] === 2);
+  retireEl.style.display = show ? "" : "none";
 }
 
 // ---- input ----------------------------------------------------------------------
@@ -654,6 +803,7 @@ function tick(now) {
     const n = X.bh_state(H, bufPtr, FRAME);
     frame = new Float32Array(X.memory.buffer, bufPtr, Math.min(n, FRAME));
     if (runActive && frame[0] === 3) { runActive = false; buildClaim(); }
+    syncRetireBar();
     // sound codes ride in the frame
     const sc = Math.min(frame[30], 8);
     for (let i = 0; i < sc; i++) beep(frame[32 + i]);
@@ -682,7 +832,7 @@ function tick(now) {
     bufPtr = X.blood_alloc(FRAME * 4, 4) >>> 0;
     resPtr = X.blood_alloc(15 * 4, 4) >>> 0;
     applySession();
-    win._bloodhook = { X, H, frame: () => frame, stop: teardown, claim: () => lastClaim, result: () => Array.from(readResult()), appliedConfig: () => appliedConfig, seed: SEED };
+    win._bloodhook = { X, H, frame: () => frame, stop: teardown, claim: () => lastClaim, result: () => Array.from(readResult()), appliedConfig: () => appliedConfig, seed: SEED, retire: () => logRetire(), claimPanel: () => claimEl };
     requestAnimationFrame((t) => { prev = t; tick(t); });
   } catch (e) {
     ctx.fillStyle = BRIGHTRED; ctx.font = "bold 20px Consolas, monospace";

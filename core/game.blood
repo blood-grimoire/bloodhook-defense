@@ -274,6 +274,21 @@ priv fn Game.begin_wave(mut g: Game) {
     g.shots.clear()
 }
 
+/// Retire: the player ends the run on purpose, from play or from the
+/// shop. The tallies stand exactly as they are at this moment; the
+/// phase moves to over, so the host lands on the same game-over screen
+/// a fallen base produces, and the claim log's "r" entry lets the house
+/// replay reproduce this exact ending. No randomness is consumed, and
+/// no tally moves. A call at the title, or after the run is already
+/// over, does nothing.
+pub fn Game.retire(mut g: Game) {
+    if g.phase != PHASE_PLAY && g.phase != PHASE_SHOP { return }
+    g.phase = PHASE_OVER
+    g.firing = false
+    g.sfx.push(SFX_OVER)
+    g.note_event(EV_OVER)
+}
+
 /// The start button, the next wave button, and the restart button are one verb.
 /// The phase decides the meaning. A call during play does nothing.
 pub fn Game.next(mut g: Game) {

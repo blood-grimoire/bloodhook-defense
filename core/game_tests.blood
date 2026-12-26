@@ -468,3 +468,42 @@ test "the run counters move: waves cleared and whales killed" {
     assert g2.whales_killed == 1
     assert g2.reds_killed == 1
 }
+
+test "retire ends a run in play: the tallies stand and the phase is over" {
+    let g = fresh_wave(5)
+    g.to_spawn = 0
+    g.hooks.clear()
+    // One green docks for pay; one red parked mid-field keeps the wave open.
+    g.hooks.push(Hook { lane: 1, x: LANE_RIGHT, y: 93.5, kind: KIND_GREEN, junk: false, amount: 80, hp: 1.0, full_hp: 1.0, speed: 10.0, sway: 0.0, dead: false, burn_t: 0.0, burn_dps: 0.0 })
+    g.hooks.push(Hook { lane: 0, x: LANE_LEFT, y: 40.0, kind: KIND_RED, junk: false, amount: 150, hp: 3.0, full_hp: 3.0, speed: 0.0, sway: 0.0, dead: false, burn_t: 0.0, burn_dps: 0.0 })
+    g.update(0.2)
+    assert g.phase == PHASE_PLAY
+    assert g.greens_docked == 1
+    let score = g.score
+    let money = g.money
+    g.retire()
+    assert g.phase == PHASE_OVER
+    assert g.score == score
+    assert g.money == money
+    assert g.greens_docked == 1
+    assert g.waves_cleared == 0
+    // Retire is spent: a second call changes nothing.
+    g.retire()
+    assert g.phase == PHASE_OVER
+    assert g.score == score
+}
+
+test "retire at the title does nothing, and retire in the shop banks the cleared wave" {
+    let g = Game.new(9)
+    g.retire()
+    assert g.phase == PHASE_TITLE
+    let g2 = fresh_wave(5)
+    g2.to_spawn = 0
+    g2.hooks.clear()
+    g2.update(0.05)
+    assert g2.phase == PHASE_SHOP
+    assert g2.waves_cleared == 1
+    g2.retire()
+    assert g2.phase == PHASE_OVER
+    assert g2.waves_cleared == 1
+}

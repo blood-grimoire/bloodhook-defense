@@ -123,3 +123,20 @@ Mike played the fixed polished build at bloodgrimoire.com/play on 2026-12-25 and
 ## SanguineOS embed tap-through — 2026-12-25
 
 The game inside the castle passed a human pass. Mike opened the Major Blood icon in SanguineOS at bloodgrimoire.com on 2026-12-25 and ruled the tap-through "glowing green". The embed verification record stands closed: the real zero-import core, byte-identical to the standalone build, plays inside the OS window.
+
+## Session claim pass — 2026-12-26 (retire verb, retire bar, in-game house claim)
+
+Mike's ruling (2026-12-26 13:16 PT): session hand-off + claim button first, balance pass second. Three bolt-ons, no redesign, no upgrade/balance change.
+
+- **Core**: `Game.retire()` — from play or the shop, the run moves to its over phase with tallies standing; no randomness consumed, no tally moves; a call at the title or after the run is over does nothing. New export `bh_retire`. Two new core tests (retire in play; retire at title + in shop).
+- **Embed host**: the retire bar ("Retire run — end here and claim this run") shows during a character run in play and shop — never for characterless runs; retire is logged as the claim step `"r"`, a core verb in the stream, never a host-side truncation. The claim panel gains "Claim XP from the house" when `window.__sosHouseSession` holds a house session for the claim's own address: it posts the claim to the house `/claim` with the session, shows the verdict (issued / verified-no-rewards / pending with the do-not-resubmit note / refused with its reason; the button re-enables only when nothing was written), and refreshes the shared sheet from `/sheet` afterwards. Without a house session the panel is exactly the copy-paste panel of the First Build.
+- **Standalone page**: `web/host.js` untouched; the shipped page is byte-identical to the previous build apart from the wasm payload.
+
+### Receipts for the pass
+
+- `blood check core` and `blood check web` — ok. `blood lint core web` — **0 findings**.
+- `blood test core` — **20 picked, 20 passed** (the 18 before, plus the two retire tests).
+- `node smoke.mjs` — **PASS**: zero imports, wave 1 cleared in 1,335 steps, 329 earned, 5 docked, 3 reds down — the standing numbers to the digit. `node hostcheck.mjs dist/index.html` — OK. `node embedcheck.mjs` — **EMBED HARNESS PASS**.
+- **Determinism, old core vs new core**: blind identical input scripts (steps, buys, dashes, nexts; retire never called), every state frame compared byte-for-byte — **54,184 operations across five scenarios** (two characterless, Ember Mage lvl 5, Bulwark Knight lvl 3, Shadowstep Rogue lvl 4): **all frames byte-identical, all results identical**.
+- Sizes: wasm **48,027 bytes** (was 46,269), sha256 `a9a436339387f80584d8661c7f231ffa1e3f62c87e083c4968e1b539194af251`; `dist/index.html` **94,537 bytes**.
+- The live rehearsal of the full loop (testnet) stands in the cartridge repo's house-worker TEST-RECEIPTS.md and the Grimoire build record of the same date: a retired run claimed through the in-game button, paid on the testnet trail.
